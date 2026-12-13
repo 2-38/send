@@ -286,6 +286,7 @@ describe("spec: UI input boundaries", () => {
     const prefix = "a".repeat(238);
     expect(safeDownloadName(prefix + "🗂x")).toBe(prefix + "🗂");
     expect(safeDownloadName(prefix + "b🗂x")).toBe(prefix + "b");
+    expect(safeDownloadName(prefix + "\uD800🗂x")).toBe(prefix);
   });
 
   it("strips dangerous path characters from saved names without evaluating them", async () => {

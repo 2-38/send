@@ -68,6 +68,6 @@ export function safeDownloadName(name: string): string {
     })
       .join("")
       .slice(0, 240)
-      .replace(/[\uD800-\uDBFF]$/, "") || "download"
+      .replace(/[\uD800-\uDBFF]+$/, "") || "download"
   );
 }
