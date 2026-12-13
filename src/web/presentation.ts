@@ -67,6 +67,7 @@ export function safeDownloadName(name: string): string {
       return code < 32 || code === 127 || character === "/" || character === "\\" ? "_" : character;
     })
       .join("")
-      .slice(0, 240) || "download"
+      .slice(0, 240)
+      .replace(/[\uD800-\uDBFF]+$/, "") || "download"
   );
 }

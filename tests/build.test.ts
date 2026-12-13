@@ -12,7 +12,7 @@ test("spec: Cloudflare build emits a fail-closed Worker deployment, not only sta
     env: { ...process.env, CF_SEND_TELEMETRY: "false", DO_NOT_TRACK: "1", CI: "1" },
   });
   expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
-  const root = resolve(".cloudflare/output/v0");
+  const root = resolve(".cloudflare/output/v1");
   expect(existsSync(`${root}/config.json`), "Build Output is missing").toBe(true);
   const worker = JSON.parse(readFileSync(`${root}/workers/default/worker.config.json`, "utf8"));
   expect(worker.name).toBe("send");

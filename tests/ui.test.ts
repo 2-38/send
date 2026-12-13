@@ -281,6 +281,14 @@ describe("spec: UI input boundaries", () => {
     expect(formatExpiry(Number.NaN)).toBe("期限を確認できません");
   });
 
+  it("keeps downloaded names within the limit without splitting an emoji", async () => {
+    const { safeDownloadName } = await helpers();
+    const prefix = "a".repeat(238);
+    expect(safeDownloadName(prefix + "🗂x")).toBe(prefix + "🗂");
+    expect(safeDownloadName(prefix + "b🗂x")).toBe(prefix + "b");
+    expect(safeDownloadName(prefix + "\uD800🗂x")).toBe(prefix);
+  });
+
   it("strips dangerous path characters from saved names without evaluating them", async () => {
     const { safeDownloadName } = await helpers();
     expect(safeDownloadName("../../report\u0000.txt")).toBe(".._.._report_.txt");
