@@ -344,7 +344,7 @@ describe("send Worker with real D1 and R2", () => {
     const f = await create(fixture(0));
     expect((await complete(f)).status).toBe(409);
     const before = await snapshot();
-    for (const size of [0, 27, 29, CHUNK_BYTES + 29]) {
+    for (const size of [0, 27, 29]) {
       const stream = new ReadableStream({
         start(c) {
           if (size) c.enqueue(new Uint8Array(size));
@@ -390,6 +390,18 @@ describe("send Worker with real D1 and R2", () => {
     expect((await upload(f)).status).toBe(201);
     expect((await complete(f)).status).toBe(200);
     const multi = await create(fixture(CHUNK_BYTES + 1));
+    // Exercise the full chunk boundary without racing a 28-byte receiver's early cancellation.
+    const beforeOversize = await snapshot();
+    const oversized = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new Uint8Array(CHUNK_BYTES + 28));
+        controller.enqueue(new Uint8Array(1));
+        controller.close();
+      },
+    });
+    const path = `/api/transfers/${multi.payload.id}/chunks/0`;
+    expect((await request(path, "PUT", oversized, multi.manage)).status).toBe(413);
+    expect(await snapshot()).toEqual(beforeOversize);
     expect((await upload(multi, 0)).status).toBe(201);
     expect((await complete(multi)).status).toBe(409);
     expect((await upload(multi, 1)).status).toBe(201);

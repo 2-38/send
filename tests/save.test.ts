@@ -160,6 +160,28 @@ describe("spec: bounded native save UI", () => {
     expect(opened.downloadTo).not.toHaveBeenCalled();
   });
 
+  it("keeps cancellation guidance when aborting a stale temporary file fails", async () => {
+    const { saveLargeFile, saveFailureDetail } = await helpers();
+    const opened = transfer();
+    const active = new AbortController();
+    const abort = vi.fn(async () => {
+      throw new Error("temporary file unavailable");
+    });
+    const close = vi.fn();
+    const createWritable = async () => {
+      active.abort();
+      return new WritableStream<Uint8Array<ArrayBuffer>>({ abort, close });
+    };
+    const error = await saveLargeFile(opened, async () => ({ createWritable }), {
+      signal: active.signal,
+      isCurrent: () => true,
+    }).catch((failure: unknown) => failure);
+    expect(saveFailureDetail(error)).toBe(cancelled);
+    expect(abort).toHaveBeenCalledTimes(1);
+    expect(close).not.toHaveBeenCalled();
+    expect(opened.downloadTo).not.toHaveBeenCalled();
+  });
+
   it("checks the route after downloadTo resolves and preserves client stream ownership", async () => {
     const { saveLargeFile } = await helpers();
     const opened = transfer();
