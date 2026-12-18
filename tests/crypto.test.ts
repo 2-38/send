@@ -187,6 +187,15 @@ describe("send v1 crypto", () => {
     await expect(encryptChunk(keys, id, 0, new Uint8Array(CHUNK_BYTES + 1))).rejects.toThrow();
   });
 
+  it("requires a second chunk only after the exact 4 MiB boundary", () => {
+    for (const size of [CHUNK_BYTES - 1, CHUNK_BYTES, CHUNK_BYTES + 1]) {
+      const chunkCount = size > CHUNK_BYTES ? 2 : 1;
+      const valid = manifest({ size, chunkCount });
+      expect(validateManifest(valid, id)).toEqual(valid);
+      expect(() => validateManifest(manifest({ size, chunkCount: 3 - chunkCount }), id)).toThrow();
+    }
+  });
+
   it("validates authenticated manifest fields and returns only verified metadata", () => {
     expect(validateManifest(manifest(), id)).toEqual(manifest());
     expect(validateManifest(manifest({ size: 0 }), id).chunkCount).toBe(1);
