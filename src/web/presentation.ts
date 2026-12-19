@@ -61,13 +61,12 @@ export function formatSize(size: number): string {
 }
 
 export function safeDownloadName(name: string): string {
-  return (
-    Array.from(name, (character) => {
-      const code = character.codePointAt(0) ?? 0;
-      return code < 32 || code === 127 || character === "/" || character === "\\" ? "_" : character;
-    })
-      .join("")
-      .slice(0, 240)
-      .replace(/[\uD800-\uDBFF]+$/, "") || "download"
-  );
+  const sanitized = Array.from(name, (character) => {
+    const code = character.codePointAt(0) ?? 0;
+    return code < 32 || code === 127 || character === "/" || character === "\\" ? "_" : character;
+  })
+    .join("")
+    .slice(0, 240)
+    .replace(/[\uD800-\uDBFF]+$/, "");
+  return !sanitized || sanitized === "." || sanitized === ".." ? "download" : sanitized;
 }
