@@ -61,6 +61,7 @@ export function formatSize(size: number): string {
 }
 
 export function safeDownloadName(name: string): string {
+  if (name === "." || name === "..") return "download";
   return (
     Array.from(name, (character) => {
       const code = character.codePointAt(0) ?? 0;
