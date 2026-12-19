@@ -294,6 +294,8 @@ describe("spec: UI input boundaries", () => {
     expect(safeDownloadName("../../report\u0000.txt")).toBe(".._.._report_.txt");
     expect(safeDownloadName(".")).toBe("download");
     expect(safeDownloadName("..")).toBe("download");
+    expect(safeDownloadName(".\uD800")).toBe("download");
+    expect(safeDownloadName("..\uD800")).toBe("download");
     expect(safeDownloadName(".notes")).toBe(".notes");
     expect(safeDownloadName("")).toBe("download");
     expect(safeDownloadName("<img onerror=alert(1)>.txt")).toBe("<img onerror=alert(1)>.txt");
