@@ -1,9 +1,15 @@
 import {
+  APPROVAL_DEFAULT_TTL_SECONDS,
+  APPROVAL_MAX_TTL_SECONDS,
+  APPROVAL_MIN_TTL_SECONDS,
   CHUNK_BYTES,
   type CreateRequest,
   ENVELOPE_OVERHEAD,
   MAX_MANIFEST_BYTES,
   MAX_PLAIN_BYTES,
+  PBKDF2_DEFAULT_ITERATIONS,
+  PBKDF2_MAX_ITERATIONS,
+  PBKDF2_MIN_ITERATIONS,
   TTL_OPTIONS,
 } from "../shared/protocol";
 
@@ -30,9 +36,10 @@ export function secure(response: Response): Response {
   result.headers.set("X-Content-Type-Options", "nosniff");
   result.headers.set("Referrer-Policy", "no-referrer");
   result.headers.set("X-Frame-Options", "DENY");
+  result.headers.set("Strict-Transport-Security", "max-age=63072000; includeSubDomains");
   result.headers.set(
     "Content-Security-Policy",
-    "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'",
+    "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'",
   );
   result.headers.delete("Access-Control-Allow-Origin");
   result.headers.delete("Access-Control-Allow-Credentials");
@@ -77,6 +84,24 @@ export function sameOrigin(request: Request, env: Env): URL {
   return url;
 }
 
+// Native Streamable HTTP MCP clients do not send a browser Origin header on POST /mcp,
+// while browser cross-site requests still include Origin / Sec-Fetch-Site and are blocked.
+export function sameHostForMcp(request: Request, env: Env): URL {
+  const configured = appOrigin(env);
+  const url = new URL(request.url);
+  const origin = request.headers.get("Origin");
+  const host = request.headers.get("Host");
+  if (
+    url.origin !== configured.origin ||
+    (host !== null && host !== configured.host) ||
+    (origin !== null && origin !== configured.origin) ||
+    request.headers.get("Sec-Fetch-Site") === "cross-site"
+  ) {
+    throw new HttpError(403, "forbidden");
+  }
+  return url;
+}
+
 export function decodeBase64url(value: unknown, bytes?: number): Uint8Array<ArrayBuffer> | null {
   if (
     typeof value !== "string" ||
@@ -97,12 +122,15 @@ export function decodeBase64url(value: unknown, bytes?: number): Uint8Array<Arra
     return null;
   }
 }
+
 export function encodeBase64url(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes))
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replace(/=+$/, "");
+  let binary = "";
+  for (let offset = 0; offset < bytes.length; offset += 8192) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + 8192));
+  }
+  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
 }
+
 export function requireType(request: Request, type: "json" | "chunk"): void {
   const expected =
     type === "json" ? /^application\/json(?:;\s*charset=utf-8)?$/i : /^application\/octet-stream$/i;
@@ -135,9 +163,10 @@ export async function boundedBody(request: Request, limit: number): Promise<Uint
     reader.releaseLock();
   }
 }
-export async function jsonBody(request: Request): Promise<Record<string, unknown>> {
+
+export async function jsonBody(request: Request, limit = 16_384): Promise<Record<string, unknown>> {
   requireType(request, "json");
-  const bytes = await boundedBody(request, 16_384);
+  const bytes = await boundedBody(request, limit);
   try {
     const value: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
     if (typeof value !== "object" || value === null || Array.isArray(value))
@@ -148,19 +177,41 @@ export async function jsonBody(request: Request): Promise<Record<string, unknown
   }
 }
 
+const V1_CREATE_KEYS = new Set([
+  "id",
+  "readTokenHash",
+  "manageTokenHash",
+  "encryptedManifest",
+  "cipherBytes",
+  "chunkCount",
+  "ttlSeconds",
+]);
+
+const V2_OPTIONAL_CREATE_KEYS = new Set([
+  "version",
+  "burnAfterRead",
+  "passphraseSalt",
+  "passphraseIterations",
+  "requireApproval",
+  "approvalTokenHash",
+  "approvalTtlSeconds",
+]);
+
 export function validateCreate(value: Record<string, unknown>): CreateRequest {
-  const keys = [
-    "id",
-    "readTokenHash",
-    "manageTokenHash",
-    "encryptedManifest",
-    "cipherBytes",
-    "chunkCount",
-    "ttlSeconds",
-  ];
+  const presentKeys = Object.keys(value);
+  for (const required of V1_CREATE_KEYS) {
+    if (!Object.hasOwn(value, required)) throw new HttpError(400, "invalid_request");
+  }
+  const hasV2Keys = presentKeys.some((k) => !V1_CREATE_KEYS.has(k));
+  if (hasV2Keys) {
+    for (const k of presentKeys) {
+      if (!V1_CREATE_KEYS.has(k) && !V2_OPTIONAL_CREATE_KEYS.has(k)) {
+        throw new HttpError(400, "invalid_request");
+      }
+    }
+  }
+
   if (
-    Object.keys(value).length !== keys.length ||
-    keys.some((key) => !Object.hasOwn(value, key)) ||
     typeof value.id !== "string" ||
     typeof value.readTokenHash !== "string" ||
     typeof value.manageTokenHash !== "string" ||
@@ -179,6 +230,7 @@ export function validateCreate(value: Record<string, unknown>): CreateRequest {
     !TTL_OPTIONS.some((ttl) => ttl === value.ttlSeconds)
   )
     throw new HttpError(400, "invalid_request");
+
   const manifest = decodeBase64url(value.encryptedManifest);
   const plainBytes = value.cipherBytes - ENVELOPE_OVERHEAD * value.chunkCount;
   if (
@@ -190,9 +242,11 @@ export function validateCreate(value: Record<string, unknown>): CreateRequest {
     Math.max(1, Math.ceil(plainBytes / CHUNK_BYTES)) !== value.chunkCount
   )
     throw new HttpError(400, "invalid_request");
+
   const ttlSeconds = TTL_OPTIONS.find((ttl) => ttl === value.ttlSeconds);
   if (ttlSeconds === undefined) throw new HttpError(400, "invalid_request");
-  return {
+
+  const base: CreateRequest = {
     id: value.id,
     readTokenHash: value.readTokenHash,
     manageTokenHash: value.manageTokenHash,
@@ -200,6 +254,72 @@ export function validateCreate(value: Record<string, unknown>): CreateRequest {
     cipherBytes: value.cipherBytes,
     chunkCount: value.chunkCount,
     ttlSeconds,
+  };
+
+  if (!hasV2Keys) return base;
+
+  if (value.version !== 2) throw new HttpError(400, "invalid_request");
+
+  const burnAfterRead = value.burnAfterRead ?? false;
+  if (typeof burnAfterRead !== "boolean") throw new HttpError(400, "invalid_request");
+
+  let passphraseSalt: string | undefined;
+  let passphraseIterations: number | undefined;
+  if (value.passphraseSalt !== undefined) {
+    if (typeof value.passphraseSalt !== "string" || !decodeBase64url(value.passphraseSalt, 16)) {
+      throw new HttpError(400, "invalid_request");
+    }
+    passphraseSalt = value.passphraseSalt;
+    const iter = value.passphraseIterations ?? PBKDF2_DEFAULT_ITERATIONS;
+    if (
+      typeof iter !== "number" ||
+      !Number.isSafeInteger(iter) ||
+      iter < PBKDF2_MIN_ITERATIONS ||
+      iter > PBKDF2_MAX_ITERATIONS
+    ) {
+      throw new HttpError(400, "invalid_request");
+    }
+    passphraseIterations = iter;
+  } else if (value.passphraseIterations !== undefined) {
+    throw new HttpError(400, "invalid_request");
+  }
+
+  const requireApproval = value.requireApproval ?? false;
+  if (typeof requireApproval !== "boolean") throw new HttpError(400, "invalid_request");
+
+  let approvalTokenHash: string | undefined;
+  let approvalTtlSeconds: number | undefined;
+  if (requireApproval) {
+    if (
+      typeof value.approvalTokenHash !== "string" ||
+      !decodeBase64url(value.approvalTokenHash, 32) ||
+      value.approvalTokenHash === value.readTokenHash ||
+      value.approvalTokenHash === value.manageTokenHash
+    ) {
+      throw new HttpError(400, "invalid_request");
+    }
+    approvalTokenHash = value.approvalTokenHash;
+    const apprTtl = value.approvalTtlSeconds ?? APPROVAL_DEFAULT_TTL_SECONDS;
+    if (
+      typeof apprTtl !== "number" ||
+      !Number.isSafeInteger(apprTtl) ||
+      apprTtl < APPROVAL_MIN_TTL_SECONDS ||
+      apprTtl > APPROVAL_MAX_TTL_SECONDS
+    ) {
+      throw new HttpError(400, "invalid_request");
+    }
+    approvalTtlSeconds = apprTtl;
+  } else if (value.approvalTokenHash !== undefined || value.approvalTtlSeconds !== undefined) {
+    throw new HttpError(400, "invalid_request");
+  }
+
+  return {
+    ...base,
+    version: 2,
+    burnAfterRead,
+    ...(passphraseSalt !== undefined ? { passphraseSalt, passphraseIterations } : {}),
+    requireApproval,
+    ...(approvalTokenHash !== undefined ? { approvalTokenHash, approvalTtlSeconds } : {}),
   };
 }
 
@@ -209,16 +329,26 @@ export async function capabilityHash(request: Request): Promise<string> {
   if (!token) throw notFound();
   return encodeBase64url(new Uint8Array(await crypto.subtle.digest("SHA-256", token)));
 }
+
+export async function claimHeaderHash(request: Request): Promise<string> {
+  const raw = request.headers.get("X-Send-Claim") ?? "";
+  const token = decodeBase64url(raw, 32);
+  if (!token) throw notFound();
+  return encodeBase64url(new Uint8Array(await crypto.subtle.digest("SHA-256", token)));
+}
+
 export function hashMatches(actual: string, expected: string): boolean {
   const a = decodeBase64url(actual, 32);
   const b = decodeBase64url(expected, 32);
   return a !== null && b !== null && crypto.subtle.timingSafeEqual(a, b);
 }
+
 export function positiveInteger(value: string): number {
   if (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(Number(value)))
     throw new HttpError(503, "unavailable");
   return Number(value);
 }
+
 export function uploadsEnabled(env: Env): boolean {
   try {
     appOrigin(env);
@@ -234,10 +364,12 @@ export function uploadsEnabled(env: Env): boolean {
     return false;
   }
 }
+
 export async function rateIdentity(
   request: Request,
   env: Env,
   now: number,
+  namespace = "",
 ): Promise<{ ipKey: string; dayKey: string; ipExpires: number; dayExpires: number }> {
   if (!uploadsEnabled(env)) throw new HttpError(503, "unavailable");
   const configured = appOrigin(env);
@@ -257,9 +389,10 @@ export async function rateIdentity(
   const digest = new Uint8Array(
     await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`${day}\n${ip}`)),
   );
+  const prefix = namespace ? `${namespace}:` : "";
   return {
-    ipKey: `ip:${window}:${encodeBase64url(digest)}`,
-    dayKey: `day:${day}`,
+    ipKey: `${prefix}ip:${window}:${encodeBase64url(digest)}`,
+    dayKey: `${prefix}day:${day}`,
     ipExpires: (window + 1) * 600_000,
     dayExpires: (Math.floor(now / 86_400_000) + 1) * 86_400_000,
   };

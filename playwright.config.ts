@@ -9,14 +9,20 @@ export default defineConfig({
   workers: 1,
   fullyParallel: false,
   reporter: "list",
-  use: { baseURL: `http://127.0.0.1:${port}`, browserName: "chromium", trace: "off" },
+  use: {
+    baseURL: `http://localhost:${port}`,
+    browserName: "chromium",
+    locale: "ja-JP",
+    trace: "off",
+  },
   webServer: {
     command: "npm run dev",
-    url: `http://127.0.0.1:${port}/api/health`,
+    url: `http://localhost:${port}/api/health`,
     reuseExistingServer: false,
     timeout: 120000,
     env: {
       SEND_PORT: String(port),
+      SEND_APP_HOST: "localhost",
       SEND_STATE_DIR: `.wrangler/send-e2e-${randomUUID()}`,
       SEND_LOCAL_IP_LIMIT: "100",
     },

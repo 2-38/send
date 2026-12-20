@@ -1,10 +1,65 @@
 <!doctype html>
-<html lang="ja"><head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1" /><meta name="referrer" content="no-referrer" /><title>send. — 利用条件・プライバシー</title><link rel="stylesheet" href="/policy.css" /></head>
-<body><main><a href="/">← send. に戻る</a><h1>利用条件とプライバシー</h1><p>sendは、ファイルや文章を端末で暗号化して、期限つきのリンクで渡す無料の初期版サービスです。第三者による暗号・セキュリティ監査は未実施です。重要な内容の唯一の保管先にはしないでください。</p>
-<h2>利用条件</h2><ul><li>1ファイル10 GB（10,000,000,000 bytes）まで。文章は100 MBまで。100 MBを超えるファイルの受け取りにはPC版ChromeまたはEdgeが必要です。</li><li>アップロードから受け取りまで画面を開いたままにしてください。中断した送受信は、最初からやり直します。期限は作成時から開始します。</li><li>共有リンク全体を知る人は内容を受け取り、別の人に渡せます。管理リンクをなくすと期限前の取り消しはできず、復号鍵をなくすと復旧できません。</li><li>違法な内容、権利侵害、マルウェア配布、嫌がらせ、容量・制限の回避に利用しないでください。通報や不正利用の疑いがある転送は、内容を復号せずにアクセス停止する場合があります。</li><li>受信済みのコピーや開始済みの配信は回収できません。ウイルス検査は行いません。信頼できる送信者のファイルだけ開いてください。</li><li>容量と作成数を制限しています。総容量が埋まると新しい送信は停止します。初期版のため、中断・障害・変更・サービス停止の可能性があります。</li></ul>
-<h2>保存する情報</h2><p>内容、文章、ファイル名、内容種別は端末で暗号化され、専用の非公開Cloudflare R2に暗号文を保存します。復号鍵はリンクの「#」以降にあり、APIへ送信しません。Cloudflare D1には転送ID、暗号化した情報、権限のハッシュ、容量、期限、状態、レート制限用の日別HMAC等を保存します。生のIPをアプリのDBには保存しませんが、通信を処理するCloudflareにはIPや通信メタデータが見えます。</p>
-<p>広告、外部の分析タグ、第三者スクリプトは利用しません。Workerのアプリケーションログ収集は無効にします。配信基盤が扱うセキュリティログやバックアップ等には、その基盤の保持設定・ポリシーに従いメタデータが残る場合があります。</p>
-<h2>期限と削除</h2><p>期限切れ・取り消し後は新しい読み取りを拒否します。暗号文の物理削除は別の定期処理です。障害時は再試行するため、期限と物理削除には時差があり、即時削除は保証しません。遅延した書き込みの復活を防ぐため、未確定アップロードの回復時にはゼロバイトの書き込み防止マーカーを残す場合があります。転送IDの再利用防止レコードとこのマーカーは残りますが、内容やファイル名の平文は含みません。</p>
-<p>受信した内容は端末のメモリや保存先に残ります。共有リンクはブラウザー履歴、同期、クリップボードにも残り得ます。サービスのJavaScript・端末・拡張機能が侵害された場合までWeb暗号化だけで防ぐことはできません。</p>
-<h2>問い合わせ・不正利用の通報</h2><p>運営者：二宮 貫。連絡先：<a href="mailto:kan.czdgi@passinbox.com">kan.czdgi@passinbox.com</a>（公開プロフィールの連絡先）。削除相談には転送IDと理由をお知らせください。<strong>復号鍵を含む共有リンク全体や、管理リンクをメール・公開Issueへ送らないでください。</strong>転送IDは共有リンクの「#r=」の直後から最初の「.」までです。運営は鍵を持たないため、通常は内容を検査できません。</p>
-<p><a href="https://github.com/kandotrun/send" rel="noopener noreferrer" target="_blank">ソースコード・設計文書</a></p></main></body></html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <title>send. — 利用条件・プライバシー / Terms &amp; Privacy</title>
+    <link rel="stylesheet" href="/policy.css" />
+    <script type="module" src="/policy.js"></script>
+  </head>
+  <body>
+    <main>
+      <div class="policy-nav">
+        <a id="policy-back" href="/">← send. に戻る</a>
+        <button id="policy-lang-toggle" type="button">English</button>
+      </div>
+
+      <article id="policy-ja">
+        <h1>利用条件とプライバシー</h1>
+        <p>sendは、ファイルや文章を端末で暗号化して、期限つきのリンクで渡す無料の初期版サービスです。第三者による暗号・セキュリティ監査は未実施です。重要な内容の唯一の保管先にはしないでください。</p>
+        <h2>利用条件</h2>
+        <ul>
+          <li>1ファイル10 GB（10,000,000,000 bytes）まで。文章は100 MBまで。100 MBを超えるファイルの受け取りにはPC版ChromeまたはEdgeが必要です。</li>
+          <li>アップロードから受け取りまで画面を開いたままにしてください。中断した送受信は、最初からやり直します。期限は作成時から開始します。</li>
+          <li>共有リンク全体を知る人は内容を受け取り、別の人に渡せます。管理リンクをなくすと期限前の取り消しはできず、復号鍵・合言葉をなくすと復旧できません。</li>
+          <li>違法な内容、権利侵害、マルウェア配布、嫌がらせ、容量・制限の回避に利用しないでください。通報や不正利用の疑いがある転送は、内容を復号せずにアクセス停止する場合があります。</li>
+          <li>受信済みのコピーや開始済みの配信は回収できません。ウイルス検査は行いません。信頼できる送信者（および検証済みパスキー署名）のファイルだけ開いてください。</li>
+          <li>容量と作成数を制限しています。総容量が埋まると新しい送信は停止します。初期版のため、中断・障害・変更・サービス停止の可能性があります。</li>
+        </ul>
+        <h2>保存する情報</h2>
+        <p>内容、文章、ファイル名、内容種別は端末で暗号化され、専用の非公開Cloudflare R2に暗号文を保存します。復号鍵はリンクの「#」以降にあり、APIへ送信しません。合言葉も端末内のみで使用します。Cloudflare D1には転送ID、暗号化した情報、権限のハッシュ、パスキー公開鍵・署名証拠（利用時）、容量、期限、状態、レート制限用の日別HMAC等を保存します。生のIPをアプリのDBには保存しませんが、通信を処理するCloudflareにはIPや通信メタデータが見えます。</p>
+        <p>広告、外部の分析タグ、第三者スクリプトは利用しません。Workerのアプリケーションログ収集は無効にします。配信基盤が扱うセキュリティログやバックアップ等には、その基盤の保持設定・ポリシーに従いメタデータが残る場合があります。</p>
+        <h2>期限と削除</h2>
+        <p>期限切れ・1回閲覧完了・承認拒否・取り消し後は新しい読み取りを拒否します。1回閲覧完了・承認拒否・未確定アップロード回復時にはR2オブジェクトを永久ゼロバイトfenceに置換し、暗号文を消去します。転送IDの再利用防止レコードとfenceは残りますが、内容やファイル名の平文は含みません。</p>
+        <p>受信した内容は端末のメモリや保存先に残ります。共有リンクを開くとURLバーから鍵を即時消去しますが、共有経路（チャット等）には残り得ます。サービスのJavaScript・端末・拡張機能が侵害された場合までWeb暗号化だけで防ぐことはできません（CLI/ローカルMCPはGitHub公式ビルドマニフェストとの一致を毎回自動検証します）。</p>
+        <h2>問い合わせ・不正利用の通報</h2>
+        <p>運営者：二宮 貫。連絡先：<a href="mailto:kan.czdgi@passinbox.com">kan.czdgi@passinbox.com</a>（公開プロフィールの連絡先）。削除相談には転送IDと理由をお知らせください。<strong>復号鍵を含む共有リンク全体や、管理リンクをメール・公開Issueへ送らないでください。</strong>転送IDは共有リンクの「#r=」の直後から最初の「.」までです。運営は鍵を持たないため、通常は内容を検査できません。</p>
+        <p><a href="https://github.com/kandotrun/send" rel="noopener noreferrer" target="_blank">ソースコード・設計文書</a></p>
+      </article>
+
+      <article id="policy-en" hidden>
+        <h1>Terms of Use &amp; Privacy</h1>
+        <p>send is a free early-beta service that encrypts files and text on your device and shares them via expiring links. No independent third-party security or cryptography audit has been performed. Do not use it as the sole backup for critical data.</p>
+        <h2>Terms of Use</h2>
+        <ul>
+          <li>Up to 10 GB (10,000,000,000 bytes) per file, or 100 MB for text. Files over 100 MB require desktop Chrome or Edge to receive.</li>
+          <li>Keep the tab open during upload and download. Interrupted transfers must be restarted. Expiry starts at creation time.</li>
+          <li>Anyone with the full share link can receive and forward it (unless protected with a separate passphrase or burn-after-read). Lost management links cannot revoke early; lost decryption keys or passphrases cannot be recovered.</li>
+          <li>Do not use send for illegal content, rights infringement, malware distribution, harassment, or bypassing quotas/rate limits. Reported or abusive transfers may be disabled by transfer ID without decrypting contents.</li>
+          <li>Already-saved copies and in-flight downloads cannot be revoked. No virus scanning is performed; only open files from trusted senders (and verified passkey fingerprints).</li>
+          <li>Storage and creation quotas apply. Availability is not guaranteed during early beta.</li>
+        </ul>
+        <h2>Data Stored</h2>
+        <p>Content, text, filenames, and media types are encrypted locally and stored as ciphertext in dedicated private Cloudflare R2 storage. Decryption keys stay in the URL fragment (#) and are never sent to the API; passphrases never leave your device. Cloudflare D1 stores transfer IDs, encrypted manifests, SHA-256 hashes of capability tokens, optional WebAuthn passkey public keys and signature evidence, sizes, expiries, states, and daily salted IP HMACs for rate limiting. Raw IPs are not stored in the app DB, though Cloudflare processes network metadata.</p>
+        <p>No ads, third-party analytics, external fonts, or trackers are loaded. Worker application logging is disabled. Underlying CDN/platform security logs and backups follow the provider's retention policies.</p>
+        <h2>Expiry &amp; Deletion</h2>
+        <p>Expired, burned, rejected, or revoked transfers immediately deny new reads. Burn-after-read completion, approval rejection, and unsettled upload recovery replace R2 objects with permanent zero-byte fences to prevent resurrection. Tombstone IDs and zero-byte fences remain without containing plaintext or filenames.</p>
+        <p>Opening a link scrubs the key from the browser address bar immediately, though links remain in whatever chat or channel delivered them. Web encryption alone cannot defend against compromised browsers or malicious extensions (CLI and local MCP verify live deployed assets byte-for-byte against the GitHub build manifest on every use).</p>
+        <h2>Contact &amp; Abuse Reports</h2>
+        <p>Operator: Kan Ninomiya. Contact: <a href="mailto:kan.czdgi@passinbox.com">kan.czdgi@passinbox.com</a>. Include the transfer ID and reason when reporting abuse. <strong>Never send full share links (containing decryption keys) or management links via email or public issues.</strong> The transfer ID is the 22-character string between "#r=" and the first ".".</p>
+        <p><a href="https://github.com/kandotrun/send" rel="noopener noreferrer" target="_blank">Source code &amp; documentation</a></p>
+      </article>
+    </main>
+  </body>
+</html>

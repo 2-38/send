@@ -6,6 +6,7 @@ import { resolve } from "node:path";
 const port = Number(process.env.SEND_PORT ?? "8799");
 if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error("Invalid SEND_PORT");
 const host = "127.0.0.1";
+const appHost = process.env.SEND_APP_HOST === "localhost" ? "localhost" : host;
 const state = resolve(process.env.SEND_STATE_DIR ?? ".wrangler/send-local-state");
 const probe = net.createServer();
 await new Promise((yes, no) => {
@@ -87,7 +88,7 @@ await run("npx", [
   "--port",
   String(port),
   "--var",
-  `APP_ORIGIN:http://${host}:${port}`,
+  `APP_ORIGIN:http://${appHost}:${port}`,
   "--var",
   "UPLOADS_ENABLED:true",
   "--var",
