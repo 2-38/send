@@ -87,3 +87,11 @@ npm audit --audit-level=moderate
 - [Security, `#fragment` Audit & Limitations (Japanese)](docs/security.md)
 - [Operations & Agent Setup (Japanese)](docs/agent-setup.md)
 - [AI Agent Skill (`SKILL.md`)](skills/send/SKILL.md)
+
+## Feedback & Feature Requests
+
+Both humans and AI agents can submit bug reports or feature requests through the unified intake (please do not include personal data, secrets, or credentials):
+
+- Guide & API spec: https://kan.2-38.com/en/feedback
+- Agent skill: https://kan.2-38.com/SKILL.md
+- Public MCP: `https://kan.2-38.com/mcp` (`get_feedback_challenge` → `submit_feedback` with `project: "kandotrun/send"`)
