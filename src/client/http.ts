@@ -22,12 +22,16 @@ export async function request(
   body?: BodyInit,
   contentType?: string,
   signal?: AbortSignal,
+  extraHeaders?: Record<string, string>,
 ): Promise<Response> {
   abortCheck(signal);
   const headers = new Headers();
   if (token) headers.set("Authorization", `Bearer ${token}`);
   if (method !== "GET") headers.set("Origin", origin);
   if (contentType) headers.set("Content-Type", contentType);
+  if (extraHeaders) {
+    for (const [k, v] of Object.entries(extraHeaders)) headers.set(k, v);
+  }
   let response: Response;
   try {
     response = await fetch(`${origin}${path}`, {

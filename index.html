@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="referrer" content="no-referrer" />
-    <meta name="description" content="ファイルや文章を、この端末で暗号化して送る。登録不要。ファイル10 GB、文章100 MBまで。" />
+    <meta name="description" content="認証情報や大容量ファイルを、この端末で暗号化してリンクで渡す。登録不要。1回閲覧・合言葉・パスキー署名承認・ファイル10 GB・文章100 MBまで対応。" />
     <meta name="theme-color" content="#f5f7fc" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#0b0c10" media="(prefers-color-scheme: dark)" />
     <title>send. — 鍵をかけて、リンクで渡す。</title>
@@ -12,14 +12,17 @@
     <script type="module" src="/src/web/main.ts"></script>
   </head>
   <body>
-    <aside class="announce" aria-label="お知らせ"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3 4.5 6v5.5c0 4.6 3.2 8.4 7.5 9.5 4.3-1.1 7.5-4.9 7.5-9.5V6z" /><path d="m9 12 2 2 4-4" /></svg><span>初期ベータ版です。登録不要で、ファイル10&nbsp;GB・文章100&nbsp;MBまで送れます。</span></aside>
+    <aside class="announce" aria-label="お知らせ"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3 4.5 6v5.5c0 4.6 3.2 8.4 7.5 9.5 4.3-1.1 7.5-4.9 7.5-9.5V6z" /><path d="m9 12 2 2 4-4" /></svg><span id="announce-text">初期ベータ版です。登録不要で、1回閲覧・合言葉・パスキー署名承認、ファイル10&nbsp;GB・文章100&nbsp;MBまで対応。</span></aside>
     <header class="site-header">
       <div class="header-inner">
         <a class="wordmark" href="/" aria-label="send. トップへ">
           <span class="logo-tile" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></svg></span>
           <span>send<span class="brand-dot">.</span></span>
         </a>
-        <a class="header-link" href="https://github.com/kandotrun/send" rel="noopener noreferrer" target="_blank"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m16 18 6-6-6-6" /><path d="m8 6-6 6 6 6" /></svg><span>ソースコード</span></a>
+        <div class="header-actions">
+          <button id="lang-toggle" class="header-link" type="button" aria-label="Switch language to English">English</button>
+          <a class="header-link" href="https://github.com/kandotrun/send" rel="noopener noreferrer" target="_blank"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m16 18 6-6-6-6" /><path d="m8 6-6 6 6 6" /></svg><span id="header-source-label">ソースコード</span></a>
+        </div>
       </div>
     </header>
 
@@ -27,7 +30,7 @@
       <noscript><p class="notice">送受信にはJavaScriptが必要です。ブラウザーの設定を確認してください。</p></noscript>
       <div class="introduction">
         <h1 id="screen-title">鍵をかけて、リンクで渡す。</h1>
-        <p id="screen-description">ファイルも文章も、この端末で暗号化してから送ります。</p>
+        <p id="screen-description">APIキーや機密書類、大容量ファイルをこの端末で暗号化。チャット直貼りや平文預けを避けて安全に渡せます。</p>
       </div>
 
       <section class="card" aria-label="送受信の操作">
@@ -46,8 +49,8 @@
                 <div id="dropzone" class="dropzone" data-testid="dropzone">
                   <span class="drop-tile" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 12v9" /><path d="M4 14.9A7 7 0 1 1 15.7 8h1.8a4.5 4.5 0 0 1 2.5 8.2" /><path d="m16 16-4-4-4 4" /></svg></span>
                   <p class="drop-title">ファイルをドロップ</p>
-                  <p class="drop-subtitle">または <button id="file-pick" class="text-button" type="button">ファイルを選ぶ</button></p>
-                  <p class="fine-print">1個・10 GBまで</p>
+                  <p class="drop-subtitle"><span id="drop-or-text">または </span><button id="file-pick" class="text-button" type="button">ファイルを選ぶ</button></p>
+                  <p id="file-limit-text" class="fine-print">1個・10 GBまで</p>
                   <input id="file-input" class="sr-only" type="file" aria-label="送るファイルを選ぶ" tabindex="-1" />
                 </div>
                 <div id="file-selection" class="file-selection" hidden>
@@ -58,18 +61,18 @@
                   </div>
                   <button id="file-clear" class="small-button" type="button" aria-label="選んだファイルを取り除く">取り除く</button>
                 </div>
-                <p id="sender-browser-guide" class="notice" hidden><strong>100 MBを超えるファイルの受け取りには、PC版ChromeまたはEdgeを使ってください。</strong>送る前に、相手のブラウザーと保存先の空き容量を確認してください。</p>
+                <p id="sender-browser-guide" class="notice" hidden><strong>100 MBを超えるファイルの受け取りには、PC版ChromeまたはEdgeを使ってください。</strong><span id="sender-browser-guide-body">送る前に、相手のブラウザーと保存先の空き容量を確認してください。</span></p>
               </div>
 
               <div id="text-panel" class="input-panel" role="tabpanel" aria-labelledby="text-tab" hidden>
                 <label class="sr-only" for="text-input">送る文章</label>
-                <textarea id="text-input" rows="6" placeholder="渡したい文章を入力" aria-describedby="text-size" spellcheck="false"></textarea>
+                <textarea id="text-input" rows="6" placeholder="渡したい文章や認証情報を入力" aria-describedby="text-size" spellcheck="false"></textarea>
                 <p id="text-size" class="fine-print text-counter">文章は100 MBまで。この端末で暗号化します。</p>
               </div>
 
               <div class="send-options">
                 <div class="expiry-copy">
-                  <label for="expiry">有効期限</label>
+                  <label id="expiry-label" for="expiry">有効期限</label>
                   <p id="ttl-help" class="fine-print">作成時から数えます。期限を過ぎると受け取れません。</p>
                 </div>
                 <span class="select-wrap">
@@ -80,20 +83,55 @@
                   </select>
                 </span>
               </div>
+
+              <div class="v2-options">
+                <label class="option-check" for="burn-after-read">
+                  <input id="burn-after-read" type="checkbox" />
+                  <span>
+                    <strong id="burn-title">1回閲覧で自動消滅</strong>
+                    <span id="burn-desc" class="fine-print">1人目が復号を完了すると、即座にリンクを無効化します。</span>
+                  </span>
+                </label>
+
+                <label class="option-check" for="use-passphrase">
+                  <input id="use-passphrase" type="checkbox" />
+                  <span>
+                    <strong id="passphrase-title">別経路の合言葉を追加</strong>
+                    <span id="passphrase-desc" class="fine-print">合言葉はサーバーへ送りません。リンク単体では復号できなくなります。</span>
+                  </span>
+                </label>
+                <div id="passphrase-panel" class="sub-field" hidden>
+                  <label class="sr-only" for="passphrase-input">合言葉</label>
+                  <input id="passphrase-input" type="password" autocomplete="new-password" placeholder="別経路で伝える合言葉を入力" spellcheck="false" />
+                </div>
+
+                <label class="option-check" for="use-passkey">
+                  <input id="use-passkey" type="checkbox" />
+                  <span>
+                    <strong id="passkey-title">パスキーで署名して発行</strong>
+                    <span id="passkey-desc" class="fine-print">受信者が端末側で送信元の署名と改ざんなしを検証できます。</span>
+                  </span>
+                </label>
+                <div id="passkey-panel" class="passkey-bar" hidden>
+                  <button id="register-passkey" class="small-button" type="button">パスキーを登録（メール不要）</button>
+                  <p id="passkey-status" class="fine-print">登録済みのパスキーがあれば、送信時にそのまま署名できます。</p>
+                </div>
+              </div>
+
               <p id="input-error" class="input-error" role="alert" hidden></p>
-              <button id="send-button" class="primary-button" type="submit"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></svg><span>暗号化して共有リンクをつくる</span></button>
+              <button id="send-button" class="primary-button" type="submit"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></svg><span id="send-button-label">暗号化して共有リンクをつくる</span></button>
               <ul class="assurance" aria-label="暗号化と失効のしくみ">
-                <li><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m5 12.5 4.5 4.5L19 7.5" /></svg><span>内容とファイル名は、この端末で暗号化します。</span></li>
-                <li><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m5 12.5 4.5 4.5L19 7.5" /></svg><span>復号の鍵はサーバーに送りません。</span></li>
-                <li><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m5 12.5 4.5 4.5L19 7.5" /></svg><span>期限切れ・取り消し後は受け取れません。</span></li>
+                <li><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m5 12.5 4.5 4.5L19 7.5" /></svg><span id="assurance-1">内容とファイル名は、この端末で暗号化します。</span></li>
+                <li><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m5 12.5 4.5 4.5L19 7.5" /></svg><span id="assurance-2">復号の鍵はサーバーに送りません（合言葉も端末内のみ）。</span></li>
+                <li><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m5 12.5 4.5 4.5L19 7.5" /></svg><span id="assurance-3">期限切れ・取り消し後は受け取れません（1回閲覧も自動消滅）。</span></li>
               </ul>
               <div class="before-send">
                 <p class="before-send-title">送る前に</p>
                 <ul>
-                  <li>送信・受け取り中は、タブを開いたままお待ちください。</li>
-                  <li>送信は共有期限、または作成から24時間の早い方までに完了する必要があります。</li>
-                  <li>自動再試行・途中再開はできません。</li>
-                  <li>1 GB = 1,000,000,000 bytes。</li>
+                  <li id="before-send-1">送信・受け取り中は、タブを開いたままお待ちください。</li>
+                  <li id="before-send-2">送信は共有期限、または作成から24時間の早い方までに完了する必要があります。</li>
+                  <li id="before-send-3">自動再試行・途中再開はできません。</li>
+                  <li id="before-send-4">1 GB = 1,000,000,000 bytes。</li>
                 </ul>
               </div>
             </fieldset>
@@ -105,22 +143,23 @@
             <span class="heading-icon" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /><path d="m9.5 16 2 2 3-3" /></svg></span>
             <h2 id="created-title" tabindex="-1">共有リンクができました。</h2>
           </div>
-          <p class="section-description">共有リンクを、受け取る相手に送ってください。この画面を閉じると、リンクは再表示できません。</p>
+          <p id="created-desc" class="section-description">共有リンクを、受け取る相手に送ってください。この画面を閉じると、リンクは再表示できません。</p>
+          <div id="created-badges" class="meta-pills" hidden></div>
           <div class="link-field">
-            <label for="read-link">共有リンク <span class="badge">相手に送る</span></label>
+            <label for="read-link"><span id="read-link-label-text">共有リンク</span> <span id="read-link-badge" class="badge">相手に送る</span></label>
             <div class="copy-row"><input id="read-link" type="text" readonly spellcheck="false" /><button id="copy-read" class="copy-button is-primary" type="button">コピー</button></div>
           </div>
           <div class="stub">
             <div class="link-field">
-              <label for="manage-link">管理リンク（控え） <span class="badge is-caution">自分だけで保管</span></label>
+              <label for="manage-link"><span id="manage-link-label-text">管理リンク（控え）</span> <span id="manage-link-badge" class="badge is-caution">自分だけで保管</span></label>
               <div class="copy-row"><input id="manage-link" type="text" readonly spellcheck="false" /><button id="copy-manage" class="copy-button" type="button">コピー</button></div>
             </div>
-            <p class="capability-warning">共有リンクを知っている人は受け取れます。管理リンクは送らず、自分で保管してください。</p>
-            <p class="fine-print">管理リンクをなくすと、期限前の取り消しはできません。</p>
+            <p id="created-warning" class="capability-warning">共有リンクを知っている人は受け取れます。管理リンクは送らず、自分で保管してください。</p>
+            <p id="created-lost-note" class="fine-print">管理リンクをなくすと、期限前の取り消しはできません。</p>
           </div>
-          <div class="expiry-receipt"><span>受け取れる期限</span><time id="created-expiry"></time></div>
+          <div class="expiry-receipt"><span id="created-expiry-label">受け取れる期限</span><time id="created-expiry"></time></div>
           <div class="result-actions"><button id="new-send" class="secondary-button" type="button">新しく送る</button><button id="revoke-created" class="danger-button" type="button">このリンクを取り消す</button></div>
-          <p class="fine-print">受け取った相手が保存したコピーは取り消せません。</p>
+          <p id="created-copied-note" class="fine-print">受け取った相手が保存したコピーは取り消せません。</p>
         </section>
 
         <section id="receiver-view" aria-labelledby="receive-title" hidden>
@@ -128,21 +167,81 @@
             <span class="heading-icon" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></svg></span>
             <h2 id="receive-title">暗号化された内容が届いています。</h2>
           </div>
-          <p class="section-description">内容は、ボタンを押すまでダウンロードしません。</p>
-          <div class="received-file">
+          <p id="receive-desc" class="section-description">内容は、ボタンを押すまでダウンロードしません。</p>
+          <div id="receiver-signature" class="signature-banner" hidden>
+            <p id="receiver-signature-title" class="signature-title"></p>
+            <p id="receiver-signature-detail" class="fine-print mono-text"></p>
+          </div>
+          <p id="receiver-burn-notice" class="notice" hidden><strong id="receiver-burn-strong">1回閲覧で自動消滅</strong><span id="receiver-burn-body">：受け取りを完了すると、このリンクは即座に使えなくなります。</span></p>
+          <div id="receiver-passphrase-panel" class="passphrase-box" hidden>
+            <label id="receiver-passphrase-label" for="receiver-passphrase">合言葉を入力して内容を確認</label>
+            <p id="receiver-passphrase-hint" class="fine-print">合言葉を間違えてもリンクは消費されません。</p>
+            <div class="copy-row">
+              <input id="receiver-passphrase" type="password" autocomplete="off" placeholder="別経路で受け取った合言葉" spellcheck="false" />
+              <button id="unlock-passphrase" class="copy-button is-primary" type="button">解除する</button>
+            </div>
+          </div>
+          <div id="received-file-card" class="received-file">
             <span class="file-glyph" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" /><path d="M14 3v5h5" /></svg></span>
             <div class="file-information"><h3 id="receive-name">受け取る内容</h3><p id="receive-size" class="fine-print"></p></div>
           </div>
-          <div class="expiry-receipt"><span>受け取れる期限</span><time id="receive-expiry"></time></div>
-          <p class="safety-note"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 4 2.8 19.5h18.4z" /><path d="M12 10v4m0 2.5v.1" /></svg><span>ウイルス検査は行っていません。信頼できる相手からのファイルだけ開いてください。</span></p>
+          <div class="expiry-receipt"><span id="receive-expiry-label">受け取れる期限</span><time id="receive-expiry"></time></div>
+          <p class="safety-note"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 4 2.8 19.5h18.4z" /><path d="M12 10v4m0 2.5v.1" /></svg><span id="safety-note-text">ウイルス検査は行っていません。信頼できる相手からのファイルだけ開いてください。</span></p>
           <p id="receiver-browser-guide" class="notice" hidden><strong>100 MBを超えるファイルの受け取りには、PC版ChromeまたはEdgeを使ってください。</strong>保存先を選び、少量ずつ復号して保存します。保存先の権限と空き容量（作業用領域を含む）を確認してください。タブを開いたままお待ちください。自動再試行・途中再開はできません。</p>
           <button id="receiver-download" class="primary-button" type="button"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 4v11m-4.5-4.5L12 15l4.5-4.5" /><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3" /></svg><span id="receive-button-label">ファイルを保存する</span></button>
           <div id="received-text-panel" class="received-text-panel" hidden>
-            <h3>受け取った文章</h3>
+            <h3 id="received-text-heading">受け取った文章</h3>
             <pre id="received-text" tabindex="-1"></pre>
             <div class="result-actions"><button id="copy-text" class="secondary-button" type="button">文章をコピー</button><button id="download-text" class="secondary-button" type="button">文章を保存</button></div>
           </div>
-          <button class="text-button back-button" type="button" data-new-send>自分も送る <span aria-hidden="true">→</span></button>
+          <button id="receive-back-btn" class="text-button back-button" type="button" data-new-send>自分も送る <span aria-hidden="true">→</span></button>
+        </section>
+
+        <section id="approval-view" aria-labelledby="approval-title" hidden>
+          <div class="view-heading">
+            <span class="heading-icon" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3 4.5 6v5.5c0 4.6 3.2 8.4 7.5 9.5 4.3-1.1 7.5-4.9 7.5-9.5V6z" /><path d="m9 12 2 2 4-4" /></svg></span>
+            <h2 id="approval-title" tabindex="-1">送信内容の承認とパスキー署名</h2>
+          </div>
+          <p id="approval-desc" class="section-description">パスキーで署名するまで、この暗号化データは未公開（404）です。内容とハッシュを確認してから発行してください。</p>
+          <div id="approval-passphrase-panel" class="passphrase-box" hidden>
+            <label id="approval-passphrase-label" for="approval-passphrase">合言葉を入力してファイル名・内容を復号確認（任意）</label>
+            <div class="copy-row">
+              <input id="approval-passphrase" type="password" autocomplete="off" placeholder="設定した合言葉" spellcheck="false" />
+              <button id="approval-unlock" class="copy-button" type="button">復号確認</button>
+            </div>
+          </div>
+          <dl class="management-details">
+            <div><dt id="dt-approval-name">名前</dt><dd id="approval-name">—</dd></div>
+            <div><dt id="dt-approval-size">種別・サイズ</dt><dd id="approval-size">—</dd></div>
+            <div><dt id="dt-approval-burn">1回閲覧</dt><dd id="approval-burn">—</dd></div>
+            <div><dt id="dt-approval-passphrase">合言葉</dt><dd id="approval-passphrase-flag">—</dd></div>
+            <div><dt id="dt-approval-expiry">共有期限</dt><dd><time id="approval-expiry"></time></dd></div>
+            <div><dt id="dt-approval-deadline">承認期限</dt><dd><time id="approval-deadline"></time></dd></div>
+            <div><dt>Manifest SHA-256</dt><dd id="approval-manifest-sha" class="mono-text">—</dd></div>
+            <div><dt>Chunks SHA-256</dt><dd id="approval-chunks-sha" class="mono-text">—</dd></div>
+          </dl>
+          <div id="approval-preview-wrap" hidden>
+            <button id="approval-preview-button" class="secondary-button full-width" type="button">本文をこの端末でプレビュー確認</button>
+            <pre id="approval-preview-text" class="approval-preview" hidden></pre>
+          </div>
+          <div id="approval-controls">
+            <div class="passkey-bar">
+              <button id="approval-register-passkey" class="small-button" type="button">パスキー未登録の方：今すぐ登録（メール不要）</button>
+            </div>
+            <button id="approval-sign-button" class="primary-button" type="button">パスキーで署名して共有リンクを発行</button>
+            <button id="approval-reject-button" class="danger-button full-width" type="button">拒否して即時削除する</button>
+          </div>
+          <div id="approval-issued-panel" class="approval-issued" hidden>
+            <div id="approval-signature-result" class="signature-banner is-verified">
+              <p id="approval-issued-title" class="signature-title">パスキーで署名し、共有リンクを発行しました。</p>
+              <p id="approval-signature-detail" class="fine-print mono-text"></p>
+            </div>
+            <div id="approval-read-link-wrap" class="link-field" hidden>
+              <label for="approval-read-link"><span id="approval-read-label">発行された共有リンク</span> <span id="approval-read-badge" class="badge">相手に送る</span></label>
+              <div class="copy-row"><input id="approval-read-link" type="text" readonly spellcheck="false" /><button id="copy-approval-read" class="copy-button is-primary" type="button">コピー</button></div>
+            </div>
+          </div>
+          <button id="approval-back-btn" class="text-button back-button" type="button" data-new-send>トップに戻る <span aria-hidden="true">→</span></button>
         </section>
 
         <section id="management-view" aria-labelledby="management-title" hidden>
@@ -150,16 +249,16 @@
             <span class="heading-icon" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="7.5" cy="16.5" r="4.5" /><path d="M10.7 13.3 20 4m-3 3 2.5 2.5M14 10l2 2" /></svg></span>
             <h2 id="management-title">リンクを管理する。</h2>
           </div>
-          <p class="section-description">この画面では、内容の閲覧はできません。</p>
+          <p id="management-desc" class="section-description">この画面では、内容の閲覧はできません。</p>
           <dl class="management-details">
-            <div><dt>状態</dt><dd><span id="management-state" class="state-badge">確認しています</span></dd></div>
-            <div><dt>アップロード</dt><dd id="management-chunks">—</dd></div>
-            <div><dt>有効期限</dt><dd><time id="management-expiry"></time></dd></div>
+            <div><dt id="dt-mgmt-state">状態</dt><dd><span id="management-state" class="state-badge">確認しています</span></dd></div>
+            <div><dt id="dt-mgmt-upload">アップロード</dt><dd id="management-chunks">—</dd></div>
+            <div><dt id="dt-mgmt-expiry">有効期限</dt><dd><time id="management-expiry"></time></dd></div>
           </dl>
-          <p class="capability-warning">この管理リンクは、ほかの人に送らないでください。</p>
+          <p id="management-warning" class="capability-warning">この管理リンクは、ほかの人に送らないでください。</p>
           <button id="revoke-button" class="danger-button full-width" type="button">このリンクを取り消す</button>
-          <p class="fine-print">受け取った相手が保存したコピーは取り消せません。すでに開始した配信も止められない場合があります。</p>
-          <button class="text-button back-button" type="button" data-new-send>新しく送る <span aria-hidden="true">→</span></button>
+          <p id="management-note" class="fine-print">受け取った相手が保存したコピーは取り消せません。すでに開始した配信も止められない場合があります。</p>
+          <button id="management-back-btn" class="text-button back-button" type="button" data-new-send>新しく送る <span aria-hidden="true">→</span></button>
         </section>
 
         <section id="invalid-view" aria-labelledby="invalid-title" hidden>
@@ -168,7 +267,7 @@
             <h2 id="invalid-title" tabindex="-1">このリンクは開けません。</h2>
           </div>
           <p id="invalid-description" class="section-description">リンクが不完全か、有効期限が過ぎている可能性があります。送った相手に確認してください。</p>
-          <button class="secondary-button" type="button" data-new-send>トップに戻る</button>
+          <button id="invalid-back-btn" class="secondary-button" type="button" data-new-send>トップに戻る</button>
         </section>
 
         <div id="status" class="operation-status" role="status" aria-live="polite" aria-atomic="true" hidden>
@@ -177,27 +276,27 @@
         </div>
       </section>
 
-      <p class="under-card"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9" /><path d="M12 11v5m0-8v.1" /></svg><span>リンクを持つ人は、ほかの人に転送できます。送る相手を確かめてください。</span></p>
+      <p class="under-card"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9" /><path d="M12 11v5m0-8v.1" /></svg><span id="under-card-text">リンクを持つ人は、ほかの人に転送できます。機密性の高い内容は1回閲覧と別経路の合言葉を組み合わせてください。</span></p>
     </main>
 
     <footer class="site-footer">
       <div class="footer-column">
         <details id="security-details" class="security-details">
-          <summary><span>安全性と制約について</span><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m6 9 6 6 6-6" /></svg></summary>
+          <summary><span id="security-summary-text">安全性と制約について</span><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m6 9 6 6 6-6" /></svg></summary>
           <div class="security-content">
             <h2>暗号化で守れること、守れないこと。</h2>
-            <p>内容とファイル名は、この端末で暗号化します。復号に必要な鍵は共有リンクの「#」以降に含まれ、サーバーには送信しません。共有リンク全体は秘密として扱ってください。</p>
-            <p>リンクを持つ人は、ほかの人に転送できます。期限切れや取り消し後は新たな受け取りを拒否しますが、受け取った相手が保存したコピーは取り消せません。すでに開始した配信の停止や、保存先からの即時の物理削除は保証しません。</p>
+            <p>内容とファイル名は、この端末で暗号化します。復号に必要な鍵は共有リンクの「#」以降に含まれ、サーバーには送信しません。共有リンクを開いた直後にURLバーから鍵を自動消去します。</p>
+            <p>リンクを持つ人は、ほかの人に転送できます。期限切れ・1回閲覧・取り消し後は新たな受け取りを拒否しますが、受け取った相手が保存したコピーは取り消せません。合言葉を別経路で伝えると、リンク単体が漏れても復号できません。</p>
             <p>サイズ・期限・IPアドレスなどの通信メタデータは、サービス運営者や配信基盤から見えます。</p>
-            <p>ウイルス検査は行っていません。信頼できる相手からのファイルだけ開いてください。</p>
-            <p>サービスから配信されるJavaScriptが改ざんされた場合や、端末や拡張機能が侵害された場合まで、暗号化だけで防ぐことはできません。<strong>第三者によるセキュリティ監査は未実施</strong>です。</p>
-            <p>初期ベータ版です。1件につきファイル1個（10&nbsp;GBまで）または文章（100&nbsp;MBまで）。100&nbsp;MB以下はメモリ上で復号するため、端末によっては処理できません。100&nbsp;MBを超えるファイルは、PC版ChromeまたはEdgeの保存先選択機能が必要です。iPhone・Safari・Firefoxなどでは大容量ファイルを受け取れません。全体をメモリに組み立てず、少量ずつ復号して保存します。</p>
-            <p>1&nbsp;GB = 1,000,000,000 bytes。有効期限は作成時から始まります。送信・受け取り中はタブを開いたままにしてください。自動再試行・途中再開はできません。受け取りが失敗した場合は、はじめから受け取り直してください。</p>
+            <p>ウイルス検査は行っていません。信頼できる相手（および検証済みパスキー署名）からのファイルだけ開いてください。</p>
+            <p>サービスから配信されるJavaScriptが改ざんされた場合や、端末や拡張機能が侵害された場合まで、Webブラウザーの暗号化だけで防ぐことはできません（CLI・ローカルMCPはGitHub公式ビルドマニフェストとの一致を毎回自動検証します）。<strong>第三者によるセキュリティ監査は未実施</strong>です。</p>
+            <p>1件につきファイル1個（10&nbsp;GBまで）または文章（100&nbsp;MBまで）。100&nbsp;MB以下はメモリ上で復号するため、端末によっては処理できません。100&nbsp;MBを超えるファイルは、PC版ChromeまたはEdgeの保存先選択機能が必要です。iPhone・Safari・Firefoxなどでは大容量ファイルを受け取れません。</p>
+            <p>1&nbsp;GB = 1,000,000,000 bytes。有効期限は作成時から始まります。送信・受け取り中はタブを開いたままにしてください。自動再試行・途中再開はできません。</p>
           </div>
         </details>
       </div>
       <div class="footer-band">
-        <div class="footer-line"><span class="footer-signature">send.<span class="footer-tagline">大切なものは、必要なあいだだけ。</span></span><nav class="footer-links" aria-label="関連情報"><a href="/policy.html">利用規約・プライバシー・通報</a><a href="https://github.com/kandotrun/send" rel="noopener noreferrer" target="_blank">ソースコード <span aria-hidden="true">↗</span></a></nav></div>
+        <div class="footer-line"><span class="footer-signature">send.<span id="footer-tagline" class="footer-tagline">大切なものは、必要なあいだだけ。</span></span><nav class="footer-links" aria-label="関連情報"><a id="footer-skill" href="/SKILL.md">AI向け SKILL.md</a><a id="footer-policy" href="/policy.html">利用規約・プライバシー・通報</a><a id="footer-source" href="https://github.com/kandotrun/send" rel="noopener noreferrer" target="_blank">ソースコード <span aria-hidden="true">↗</span></a></nav></div>
       </div>
     </footer>
   </body>

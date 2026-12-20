@@ -1,64 +1,89 @@
 # send
 
-**ファイルと文章を、端末で暗号化してリンクで渡す。** アカウント登録は不要です。
+[English](README.md) | [日本語 (Japanese)](README.ja.md)
 
-初期Web版を **[send.2-38.com](https://send.2-38.com)** で公開しています。
-第三者による暗号とセキュリティの監査は未実施です。
+**Encrypt credentials, documents, or large files on your device and share them by link.** No account required.
 
-## できること
-- ファイル1個を最大10GB（10,000,000,000 bytes）、文章を最大100MBまで送信。
-- 100MB超のファイル受信はPC版Chrome/Edgeのディスクへの分割保存。Safari/Firefox/iPhone等は100MB以下の受信のみ。
-- 本文・ファイル名・内容種別を端末で暗号化。
-- 1時間・24時間・7日で期限が切れる共有リンク。
-- 共有リンクとは別の管理リンクで手動失効。
-- 暗号文の分割アップロード、受信時の改ざん・順序・サイズ検証。
+- Share `.env` files, API keys, or one-off passwords without pasting plaintext in chat or registering throwaway items in a password manager — combine **burn-after-read** and a **separate-channel passphrase**.
+- Transfer sensitive documents or large files up to **10 GB** with local AES-256-GCM encryption so the server never sees plaintext or filenames.
+- Let AI agents encrypt and stage uploads in **`pending_approval` (404 to everyone)** via zero-dependency CLI / local stdio MCP, and only issue the share link once you review the contents and hashes in your browser and **sign with your passkey (WebAuthn ES256)**.
 
-リンクを知る人は受け取れます。ダウンロード済みのコピーは回収できません。ウイルス検査は行いません。第三者によるセキュリティ監査は未実施です。[セキュリティと限界](docs/security.md)を確認してください。
-[利用条件とプライバシー](https://send.2-38.com/policy.html)も公開しています。
+Live deployment: **[send.2-38.com](https://send.2-38.com)** (Bilingual Japanese / English UI).
+No independent third-party security or cryptography audit has been performed.
 
-## ローカルで動かす
+## Key Features (v2)
+- **Large files & text**: Up to 10 GB (10,000,000,000 bytes) per file, or 100 MB for text. Files over 100 MB stream-decrypt directly to disk on desktop Chrome/Edge (100 MB limit on Safari/Firefox/iPhone).
+- **Burn after read**: Atomically invalidated (404) after the first recipient completes decryption, replacing R2 ciphertext with a permanent 0-byte fence. Wrong passphrases never burn the link.
+- **Separate-channel passphrase**: Local PBKDF2-SHA256 (600,000 iterations) combined with the `#fragment` root key via HKDF-SHA256. Never sent to the server.
+- **Agent prepare → User passkey approval**: Email-free WebAuthn ES256 passkeys bind the approval signature to `SHA-256(canonicalApprovalPayload)` including `manifestSha256` and `chunksRootSha256`. Recipients independently verify the signature locally with Web Crypto.
+- **Automatic `#fragment` address-bar scrubbing**: Immediately replaces `#r=...` / `#a=...` / `#m=...` via `history.replaceState` after reading keys into memory.
+- **Fail-closed GitHub build-manifest verification**: On every production call, the CLI and local MCP fetch `/.well-known/build-manifest.json`, cross-check it against the independent GitHub Release trust anchor (`build-<commit12>`), verify every served static asset byte-for-byte, audit HTML `<script>` tags, and verify strict CSP / Trusted Types — aborting immediately on any 1-byte mismatch.
+- **Zero-dependency CLI, local stdio MCP, remote read-only MCP (SEP-2640), and `/SKILL.md`**.
 
-Node.js 24.22以降の24系を推奨します。22系では22.23以降、26系では26.12以降を使ってください。Cloudflareアカウントはローカル動作には不要です。
+See [Security & Threat Model Comparison](docs/security.md), [Protocol Spec](docs/spec.md), and [Terms & Privacy](https://send.2-38.com/policy.html).
+
+## AI Agent & CLI Usage
+
+### 1. Remote Read-Only MCP & Skill Discovery (Never accepts plaintext)
+- Skill: `https://send.2-38.com/SKILL.md`
+- Discovery: `https://send.2-38.com/.well-known/mcp.json`
+- Build Manifest: `https://send.2-38.com/.well-known/build-manifest.json`
+- Streamable HTTP MCP: `https://send.2-38.com/mcp` (supports SEP-2640 `skills/list` & `skills/get`)
+
+```sh
+# Claude Code
+claude mcp add --transport http --scope user send https://send.2-38.com/mcp
+# Codex
+codex mcp add send --url https://send.2-38.com/mcp
+# Gemini CLI
+gemini mcp add --scope user --transport http send https://send.2-38.com/mcp
+```
+
+### 2. Local stdio MCP (Local encryption, passkey approval, safe receive, GitHub verify)
+
+```sh
+claude mcp add --scope user send-local -- npx -y -p github:kandotrun/send send-mcp
+```
+
+Tools: `prepare_send` (always stages `pending_approval`), `check_send_status`, `cancel_send`, `inspect_send` (non-burning metadata + local Web Crypto passkey signature verification), `receive_send` (strict path-traversal sanitization + no auto-execution), `verify_deployment`.
+
+### 3. Zero-Dependency CLI (Node.js 22.23+ / 24.22+)
+
+```sh
+# Verify live production assets byte-for-byte against GitHub Release trust anchor (Fail-Closed)
+node bin/send.mjs verify
+
+# Stage encrypted upload -> approve with passkey in browser -> output share link
+node bin/send.mjs --file secret.pdf --approve --burn --ttl 1h
+
+# Pipe stdin with burn-after-read + passphrase via env var (avoids shell history / ps leaks)
+SEND_PASSPHRASE='separate-channel-code' \
+  cat .env | node bin/send.mjs --burn --ttl 1h --passphrase-env SEND_PASSPHRASE
+
+# Inspect without burning
+printf '%s\n' "$SHARE_URL" | node bin/send.mjs inspect --url-stdin
+
+# Decrypt, verify passkey signature, and save safely
+SEND_URL="$SHARE_URL" SEND_PASSPHRASE='separate-channel-code' \
+  node bin/send.mjs get --url-env SEND_URL --passphrase-env SEND_PASSPHRASE --out ./received/
+```
+
+## Local Development & Verification
 
 ```sh
 npm ci
-npm run dev
-```
-
-`http://127.0.0.1:8799` を開きます。UIのbuild・ローカルD1 migrations・ローカルR2を準備してから起動します。空いていないポートのプロセスは停止しません。
-
-```sh
-SEND_PORT=8819 npm run dev
-```
-
-ローカルの権限秘密設定は `.dev.vars.example` から初回起動時だけ作成します。**本番には流用しないでください。** データは `.wrangler/send-local-state` に保存されます。ローカルdevも1IPあたり10分5件の作成制限があります。
-
-## 検証
-
-```sh
+npm run dev                     # http://127.0.0.1:8799 (or SEND_APP_HOST=localhost for WebAuthn)
+npm run types
 npm run check
 npx playwright install chromium
 npm run test:e2e
 npm run deploy:dry
-npm audit
+npm audit --audit-level=moderate
 ```
 
-E2Eは独立したローカル状態を作成し、ブラウザから実API・D1・R2を通して送受信します。テスト専用local modeだけはIP作成枠を広げます。dry-runは公開デプロイや本番DB変更を行いません。
-
-初回公開時の検証範囲は次のとおりです。
-- **10GB全量**：Chromiumとローカルのnative Worker/D1/R2、OPFSで送受信し、保存後のSHA-256一致を確認しました。
-- **本番HTTPS**：合成の文章と9MiBの複数チャンクファイルで送受信し、手動失効、定期GC、テスト用R2暗号文の回収を確認しました。
-- **配信内容**：公開Workerと全静的ファイルのハッシュ一致、セキュリティヘッダー、HTMLへの外部タグ無注入を確認しました。
-
-本番での10GB全量、実OSの保存先ダイアログ、実iPhoneの検証は含みません。
-
-## 実装と運用
-
-- [製品・API・暗号プロトコルの仕様](docs/spec.md)
-- [セキュリティと初期公開の条件](docs/security.md)
-- [開発・検証・運用手順](docs/agent-setup.md)
-- [AIエージェント向けルール](AGENTS.md)
-
-Cloudflare Workers + D1 + 非公開R2。操作CLIは公式`cf`を使い、build/dry-runはViteのCloudflare plugin、beta段階のlocal dev/migrationsは検証済みのWrangler互換経路を使います。send専用D1/R2を設定済み。通常buildはアップロード無効のまま、明示的な `--mode live` でのみ公開を有効にします。txtとは鍵・権限・保存先を共有しません。総暗号文予約100GB・IPごと10分5件・全体UTC日100件の上限があります。
-
-フル10GBの実ブラウザー／ディスク試験は手動で `SEND_TEN_GB=1 SEND_E2E_PORT=8859 npm run test:e2e -- tests/e2e/ten-gb.spec.ts` を実行します。合成ファイル10GBの送信・受信を全量通し、native OPFSのディスク出力をSHA-256で照合します。OSの保存先ダイアログだけをnative OPFSハンドルへ置き換えるため、実ダイアログや実iPhoneの検証とは区別します。
+## Documentation
+- [日本語 README](README.ja.md)
+- [Specification (Japanese)](docs/spec.md)
+- [Security, `#fragment` Audit & Limitations (Japanese)](docs/security.md)
+- [Operations & Agent Setup (Japanese)](docs/agent-setup.md)
+- [AI Agent Skill (`SKILL.md`)](skills/send/SKILL.md)

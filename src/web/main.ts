@@ -1,20 +1,39 @@
+import { buildReadUrl } from "../client/links.ts";
+import {
+  isPasskeySupported,
+  type RegisteredPasskey,
+  registerPasskey,
+  signAndApproveTransfer,
+} from "../client/passkey.ts";
 import {
   createTransfer,
+  decryptApprovalManifest,
+  getApproval,
   getManagement,
+  type InspectedTransfer,
+  inspectTransfer,
   openTransfer,
+  parseApprovalLink,
   parseManageLink,
   parseReadLink,
+  prepareApprovalTransfer,
+  previewApprovalText,
+  rejectApproval,
   revokeTransfer,
 } from "../client/transfer.ts";
 import type {
+  ApprovalLink,
+  ApprovalRecord,
   CreatedTransfer,
   ManageLink,
   ManageRecord,
   OpenedTransfer,
+  PasskeyVerificationResult,
   Progress,
   TransferInput,
 } from "../shared/protocol.ts";
 import { failureDetail } from "./failure.ts";
+import { applyStaticI18n, COPY, detectInitialLang, type Lang, persistLang } from "./i18n.ts";
 import {
   formatExpiry,
   formatSize,
@@ -40,12 +59,18 @@ function element<T = HTMLElement>(id: string): T {
   return node as T;
 }
 
+const langToggleButton = element<HTMLButtonElement>("lang-toggle");
 const main = element("main-content");
 const fieldset = element<HTMLFieldSetElement>("send-fieldset");
 const sendForm = element<HTMLFormElement>("send-form");
 const fileInput = element<HTMLInputElement>("file-input");
 const textInput = element<HTMLTextAreaElement>("text-input");
 const ttlSelect = element<HTMLSelectElement>("expiry");
+const burnCheckbox = element<HTMLInputElement>("burn-after-read");
+const usePassphraseCheckbox = element<HTMLInputElement>("use-passphrase");
+const passphraseInput = element<HTMLInputElement>("passphrase-input");
+const usePasskeyCheckbox = element<HTMLInputElement>("use-passkey");
+const registerPasskeyButton = element<HTMLButtonElement>("register-passkey");
 const sendButton = element<HTMLButtonElement>("send-button");
 const dropzone = element("dropzone");
 const fileTab = element<HTMLButtonElement>("file-tab");
@@ -56,12 +81,23 @@ const cancelButton = element<HTMLButtonElement>("cancel-button");
 const readLinkInput = element<HTMLInputElement>("read-link");
 const manageLinkInput = element<HTMLInputElement>("manage-link");
 const receiveButton = element<HTMLButtonElement>("receiver-download");
+const receiverCodeInput = element<HTMLInputElement>("receiver-passphrase");
+const unlockPassphraseButton = element<HTMLButtonElement>("unlock-passphrase");
 const revokeCreatedButton = element<HTMLButtonElement>("revoke-created");
 const revokeManagedButton = element<HTMLButtonElement>("revoke-button");
-const viewNames = ["sender", "created", "receiver", "management", "invalid"] as const;
+const approvalPassphraseInput = element<HTMLInputElement>("approval-passphrase");
+const approvalUnlockButton = element<HTMLButtonElement>("approval-unlock");
+const approvalPreviewButton = element<HTMLButtonElement>("approval-preview-button");
+const approvalRegisterButton = element<HTMLButtonElement>("approval-register-passkey");
+const approvalSignButton = element<HTMLButtonElement>("approval-sign-button");
+const approvalRejectButton = element<HTMLButtonElement>("approval-reject-button");
+const approvalReadLinkInput = element<HTMLInputElement>("approval-read-link");
+
+const viewNames = ["sender", "created", "receiver", "approval", "management", "invalid"] as const;
 type View = (typeof viewNames)[number];
 type StatusState = "pending" | "success" | "error" | "cancelled";
 
+let lang: Lang = detectInitialLang();
 let view: View = "sender";
 let mode: "file" | "text" = "file";
 let selectedFile: File | null = null;
@@ -73,7 +109,13 @@ let created: CreatedTransfer | null = null;
 let createdRevoked = false;
 let managementLink: ManageLink | null = null;
 let managementRecord: ManageRecord | null = null;
+let readLinkCurrent: import("../shared/protocol.ts").ReadLink | null = null;
+let inspected: InspectedTransfer | null = null;
 let opened: OpenedTransfer | null = null;
+let approvalLink: ApprovalLink | null = null;
+let approvalRecord: ApprovalRecord | null = null;
+let approvalSettled = false;
+let sessionPasskey: RegisteredPasskey | null = null;
 let textBlob: Blob | null = null;
 let textValue = "";
 let dragDepth = 0;
@@ -93,21 +135,37 @@ function setStatus(state: StatusState, title: string, detail = "", cancellable =
     state === "success" ? "✓" : state === "error" ? "!" : "";
 }
 
-const headings: Record<View, string> = {
-  sender: "鍵をかけて、リンクで渡す。",
-  created: "共有リンクの発行",
-  receiver: "届いた内容の受け取り",
-  management: "リンクの管理",
-  invalid: "開けないリンク",
-};
-
 function setView(next: View): void {
   view = next;
   for (const name of viewNames) element(`${name}-view`).hidden = name !== next;
   element("service-notice").hidden = next !== "sender" || uploadsEnabled !== false;
-  // 導入は送信画面だけに見せ、他の画面ではカード内の見出しを唯一の見える見出しにする。
   main.dataset.view = next;
-  element("screen-title").textContent = headings[next];
+  element("screen-title").textContent = COPY[lang].headings[next];
+}
+
+function applyLanguage(next: Lang, save = false): void {
+  lang = next;
+  if (save) persistLang(next);
+  applyStaticI18n(next);
+  element("screen-title").textContent = COPY[next].headings[view];
+  if (uploadsEnabled === false) {
+    element("service-notice").textContent = COPY[next].serviceStopped;
+  }
+  if (!textInput.value) {
+    element("text-size").textContent = COPY[next].textSizeDefault;
+  }
+  if (opened) {
+    element("receive-button-label").textContent = textBlob
+      ? COPY[next].receiveButtonTextOpened
+      : opened.manifest.kind === "text"
+        ? COPY[next].receiveButtonText
+        : needsNativeSave(opened.manifest)
+          ? COPY[next].receiveButtonStream
+          : COPY[next].receiveButtonFile;
+  }
+  if (managementRecord) {
+    renderManagement(managementRecord);
+  }
 }
 
 function refreshControls(): void {
@@ -115,7 +173,7 @@ function refreshControls(): void {
   sendForm.setAttribute("aria-busy", String(busy));
   sendButton.disabled = busy || uploadsEnabled === false;
   for (const button of document.querySelectorAll<HTMLButtonElement>(
-    "#created-view button, #receiver-view button, #management-view button, #invalid-view button",
+    "#created-view button, #receiver-view button, #approval-view button, #management-view button, #invalid-view button",
   ))
     button.disabled = busy;
   receiveButton.disabled =
@@ -124,12 +182,15 @@ function refreshControls(): void {
     opened.expiresAt <= Date.now() ||
     textBlob !== null ||
     (needsNativeSave(opened.manifest) && !supportsNativeSave(window.showSaveFilePicker));
+  unlockPassphraseButton.disabled = busy || !inspected || opened !== null;
   revokeCreatedButton.disabled = busy || !created || createdRevoked;
   revokeManagedButton.disabled =
     busy ||
     !managementRecord ||
     managementRecord.state === "revoked" ||
     managementRecord.expiresAt <= Date.now();
+  approvalSignButton.disabled = busy || !approvalRecord || approvalSettled;
+  approvalRejectButton.disabled = busy || !approvalRecord || approvalSettled;
 }
 
 function startOperation(title: string, detail: string, cancellable = true): AbortController {
@@ -226,6 +287,85 @@ function setExpiry(id: string, timestamp: number): void {
   }
 }
 
+function renderCreatedBadges(result: CreatedTransfer): void {
+  const container = element("created-badges");
+  container.replaceChildren();
+  const pills: Array<{ text: string; verified?: boolean }> = [];
+  if (result.burnAfterRead) pills.push({ text: "1回閲覧で自動消滅" });
+  if (result.hasPassphrase) pills.push({ text: "合言葉あり（別経路で共有）" });
+  if (result.signature) {
+    pills.push({
+      text: `パスキー署名済み · ${result.signature.label} (${result.signature.keyFingerprint})`,
+      verified: true,
+    });
+  }
+  for (const pill of pills) {
+    const span = document.createElement("span");
+    span.className = pill.verified ? "meta-pill is-verified" : "meta-pill";
+    span.textContent = pill.text;
+    container.appendChild(span);
+  }
+  container.hidden = pills.length === 0;
+}
+
+function renderSignatureBanner(verification: PasskeyVerificationResult): void {
+  const banner = element("receiver-signature");
+  const title = element("receiver-signature-title");
+  const detail = element("receiver-signature-detail");
+  banner.classList.remove("is-verified", "is-invalid");
+  if (!verification.signed) {
+    banner.hidden = true;
+    return;
+  }
+  banner.hidden = false;
+  if (verification.verified) {
+    banner.classList.add("is-verified");
+    title.textContent = COPY[lang].sigVerifiedTitle;
+    const when = verification.signedAt ? formatExpiry(verification.signedAt) : "";
+    detail.textContent = `${verification.label ?? "passkey"} · ${verification.keyFingerprint ?? ""} · ${when}`;
+  } else {
+    banner.classList.add("is-invalid");
+    title.textContent = COPY[lang].sigInvalidTitle;
+    detail.textContent = COPY[lang].sigInvalidDetail;
+  }
+}
+
+async function handleRegisterPasskey(statusTargetId?: string): Promise<void> {
+  if (busy) return;
+  if (!isPasskeySupported()) {
+    setStatus(
+      "error",
+      "パスキーを利用できません。",
+      "HTTPS または localhost の対応ブラウザーでお試しください。",
+    );
+    return;
+  }
+  const active = startOperation(
+    "パスキーを登録しています",
+    "端末の認証プロンプトで承認してください（メール不要）。",
+    false,
+  );
+  try {
+    const registered = await registerPasskey();
+    sessionPasskey = registered;
+    const summary = `登録済み: ${registered.label} (${registered.keyFingerprint})`;
+    element("passkey-status").textContent = summary;
+    if (statusTargetId) {
+      const target = document.getElementById(statusTargetId);
+      if (target) target.textContent = summary;
+    }
+    setStatus("success", "パスキーを登録しました。", summary);
+  } catch (error) {
+    setStatus(
+      "error",
+      "パスキーを登録できませんでした。",
+      error instanceof Error ? error.message : "もう一度お試しください。",
+    );
+  } finally {
+    endOperation(active);
+  }
+}
+
 async function send(): Promise<void> {
   if (busy || uploadsEnabled === false) return;
   let input: TransferInput;
@@ -257,18 +397,72 @@ async function send(): Promise<void> {
     inputError("有効期限を選び直してください。");
     return;
   }
+  const burnAfterRead = burnCheckbox.checked;
+  const passphrase = usePassphraseCheckbox.checked ? passphraseInput.value : undefined;
+  if (usePassphraseCheckbox.checked && (!passphrase || passphrase.length === 0)) {
+    inputError("合言葉を入力するか、チェックを外してください。");
+    return;
+  }
+  const signWithPasskey = usePasskeyCheckbox.checked;
+  if (signWithPasskey && !isPasskeySupported()) {
+    inputError("この環境ではパスキー署名を利用できません。");
+    return;
+  }
+
   const version = routeVersion;
   const active = startOperation(
     "この端末で暗号化しています",
     "この画面を開いたままお待ちください。",
   );
   try {
-    const result = await createTransfer(input, ttl, {
-      signal: active.signal,
-      onProgress: onProgress,
-    });
+    let result: CreatedTransfer;
+    if (signWithPasskey) {
+      const prepared = await prepareApprovalTransfer(input, ttl, {
+        signal: active.signal,
+        onProgress,
+        burnAfterRead,
+        passphrase,
+      });
+      if (version !== routeVersion || active.signal.aborted) {
+        await revokeTransfer(parseManageLink(prepared.manageUrl)).catch(() => undefined);
+        if (version === routeVersion)
+          setStatus("cancelled", "送信を中止しました。", "共有リンクは発行していません。");
+        return;
+      }
+      setStatus(
+        "pending",
+        "パスキーで署名しています",
+        "端末の認証プロンプトで承認すると共有リンクが発行されます。",
+        false,
+      );
+      const parsedApproval = parseApprovalLink(prepared.approvalUrl);
+      const approval = await getApproval(parsedApproval, active.signal);
+      let approved: Awaited<ReturnType<typeof signAndApproveTransfer>>;
+      try {
+        approved = await signAndApproveTransfer(parsedApproval, approval);
+      } catch (signError) {
+        await rejectApproval(parsedApproval).catch(() => undefined);
+        throw signError;
+      }
+      result = {
+        id: prepared.id,
+        readUrl: prepared.readUrl,
+        manageUrl: prepared.manageUrl,
+        expiresAt: approved.expiresAt,
+        burnAfterRead,
+        hasPassphrase: Boolean(passphrase),
+        signature: approved.signature,
+      };
+    } else {
+      result = await createTransfer(input, ttl, {
+        signal: active.signal,
+        onProgress,
+        burnAfterRead,
+        passphrase,
+      });
+    }
+
     if (version !== routeVersion || active.signal.aborted) {
-      // Creation may finish in the same turn as cancellation. Revoke that completed result too.
       try {
         await revokeTransfer(parseManageLink(result.manageUrl));
       } catch {
@@ -282,12 +476,15 @@ async function send(): Promise<void> {
     createdRevoked = false;
     readLinkInput.value = result.readUrl;
     manageLinkInput.value = result.manageUrl;
+    renderCreatedBadges(result);
     setExpiry("created-expiry", result.expiresAt);
     setView("created");
     setStatus(
       "success",
       "送信が完了しました。",
-      "共有リンクと管理リンクを、それぞれ保管してください。",
+      result.hasPassphrase
+        ? "共有リンクと合言葉を、必ず別の経路で伝えてください。"
+        : "共有リンクと管理リンクを、それぞれ保管してください。",
     );
     element("created-title").focus();
   } catch (error) {
@@ -298,14 +495,19 @@ async function send(): Promise<void> {
         "送信を中止しました。",
         "共有リンクは発行していません。途中の送信データは取り消しを試み、残った場合も期限で受け取れなくなります。",
       );
-    } else setStatus("error", "送信できませんでした。", failureDetail(error, "send"));
+    } else {
+      const detail =
+        signWithPasskey && error instanceof Error && error.message.includes("パスキー")
+          ? error.message
+          : failureDetail(error, "send");
+      setStatus("error", "送信できませんでした。", detail);
+    }
   } finally {
     endOperation(active);
   }
 }
 
 function saveBlob(blob: Blob, name: string): void {
-  // Force an attachment: never navigate to or embed an untrusted file, including HTML and SVG.
   const url = URL.createObjectURL(blob);
   objectUrls.add(url);
   const anchor = document.createElement("a");
@@ -319,6 +521,71 @@ function saveBlob(blob: Blob, name: string): void {
     URL.revokeObjectURL(url);
     objectUrls.delete(url);
   }, 60_000);
+}
+
+function presentOpenedTransfer(transfer: OpenedTransfer): void {
+  opened = transfer;
+  element("receiver-passphrase-panel").hidden = true;
+  element("received-file-card").hidden = false;
+  element("receive-name").textContent = transfer.manifest.name;
+  element("receive-size").textContent =
+    `${transfer.manifest.kind === "text" ? "文章" : "ファイル"} · ${formatSize(transfer.manifest.size)}`;
+  setExpiry("receive-expiry", transfer.expiresAt);
+  element("receiver-browser-guide").hidden = !needsNativeSave(transfer.manifest);
+  element("receive-button-label").textContent =
+    transfer.manifest.kind === "text"
+      ? "文章を開く"
+      : needsNativeSave(transfer.manifest)
+        ? "保存先を選んで受け取る"
+        : "ファイルを保存する";
+  if (needsNativeSave(transfer.manifest) && !supportsNativeSave(window.showSaveFilePicker)) {
+    setStatus("error", "このブラウザーでは受け取れません。", LARGE_FILE_GUIDE);
+  } else {
+    setStatus(
+      "success",
+      "受け取る準備ができました。",
+      transfer.burnAfterRead
+        ? "1回閲覧リンクです。受け取りボタンを押して復号が完了すると消滅します。"
+        : "内容は、受け取りボタンを押すまでダウンロードしません。",
+    );
+  }
+  refreshControls();
+}
+
+async function unlockReceiverPassphrase(): Promise<void> {
+  if (busy || !inspected || opened) return;
+  const passphrase = receiverCodeInput.value;
+  if (!passphrase) {
+    setStatus("error", "合言葉を入力してください。", "合言葉はサーバーに送信されません。");
+    return;
+  }
+  const version = routeVersion;
+  const active = startOperation(
+    "合言葉で復号鍵を計算しています",
+    "端末内で検証します。合言葉を間違えてもリンクは消費されません。",
+    false,
+  );
+  try {
+    const transfer = readLinkCurrent
+      ? await openTransfer(readLinkCurrent, {
+          inspected,
+          passphrase,
+          signal: active.signal,
+        })
+      : await inspected.decrypt(passphrase, active.signal);
+    if (version !== routeVersion) return;
+    receiverCodeInput.value = "";
+    presentOpenedTransfer(transfer);
+  } catch {
+    if (version !== routeVersion) return;
+    setStatus(
+      "error",
+      "合言葉が正しくありません。",
+      "リンクはまだ消費されていません。正しい合言葉を確認してもう一度お試しください。",
+    );
+  } finally {
+    endOperation(active);
+  }
 }
 
 async function receive(): Promise<void> {
@@ -364,7 +631,9 @@ async function receive(): Promise<void> {
       setStatus(
         "success",
         "文章を受け取りました。",
-        "必要なら、コピーまたはファイルとして保存できます。",
+        transfer.burnAfterRead
+          ? "1回閲覧リンクのため、サーバー側のデータは消滅しました。必要ならコピーまたは保存してください。"
+          : "必要なら、コピーまたはファイルとして保存できます。",
       );
       element("received-text").focus();
     } else {
@@ -372,7 +641,9 @@ async function receive(): Promise<void> {
       setStatus(
         "success",
         "ファイルを復号しました。",
-        "ブラウザーのダウンロード先を確認してください。",
+        transfer.burnAfterRead
+          ? "1回閲覧リンクのため、サーバー側のデータは消滅しました。"
+          : "ブラウザーのダウンロード先を確認してください。",
       );
     }
   } catch (error) {
@@ -423,12 +694,14 @@ function renderManagement(record: ManageRecord): void {
   managementRecord = record;
   const [state, label] =
     record.expiresAt <= Date.now()
-      ? ["expired", "期限切れ"]
+      ? ["expired", COPY[lang].stateExpired]
       : record.state === "ready"
-        ? ["ready", "受け取り可能"]
-        : record.state === "revoked"
-          ? ["revoked", "取り消し済み"]
-          : ["uploading", "アップロード中"];
+        ? ["ready", COPY[lang].stateReady]
+        : record.state === "pending_approval"
+          ? ["uploading", COPY[lang].statePendingApproval]
+          : record.state === "revoked"
+            ? ["revoked", COPY[lang].stateRevoked]
+            : ["uploading", COPY[lang].stateUploading];
   element("management-state").textContent = label;
   element("management-state").dataset.state = state;
   element("management-chunks").textContent = `${record.uploadedChunks} / ${record.chunkCount} 完了`;
@@ -469,7 +742,6 @@ async function revoke(fromCreated: boolean): Promise<void> {
       "リンクを取り消しました。",
       "新たな受け取りはできません。すでに保存されたコピーや開始済みの配信は残る場合があります。",
     );
-    // A write response is not a status read. Confirm the exact capability separately.
     try {
       const record = await getManagement(link);
       if (version !== routeVersion) return;
@@ -496,6 +768,104 @@ async function revoke(fromCreated: boolean): Promise<void> {
   }
 }
 
+async function renderApprovalDetails(
+  link: ApprovalLink,
+  record: ApprovalRecord,
+  passphrase?: string,
+): Promise<void> {
+  element("approval-burn").textContent = record.burnAfterRead ? "有効（1回で自動消滅）" : "無効";
+  element("approval-passphrase-flag").textContent =
+    record.passphraseSalt !== null ? "あり（別経路の合言葉）" : "なし";
+  setExpiry("approval-expiry", record.expiresAt);
+  setExpiry("approval-deadline", record.approvalExpiresAt);
+  element("approval-manifest-sha").textContent = record.manifestSha256;
+  element("approval-chunks-sha").textContent = record.chunksRootSha256;
+
+  if (record.passphraseSalt !== null && !passphrase) {
+    element("approval-passphrase-panel").hidden = false;
+    element("approval-name").textContent = "（合言葉で暗号化されています）";
+    element("approval-size").textContent =
+      `${record.chunkCount} チャンク · 暗号サイズ ${formatSize(record.cipherBytes)}`;
+    element("approval-preview-wrap").hidden = true;
+    return;
+  }
+
+  const manifest = await decryptApprovalManifest(link, record, passphrase);
+  element("approval-passphrase-panel").hidden = record.passphraseSalt === null;
+  element("approval-name").textContent = manifest.name;
+  element("approval-size").textContent =
+    `${manifest.kind === "text" ? "文章" : "ファイル"} · ${formatSize(manifest.size)} (${manifest.chunkCount} チャンク)`;
+  element("approval-preview-wrap").hidden = !(
+    manifest.kind === "text" &&
+    manifest.size <= 1_048_576 &&
+    manifest.chunkCount === 1
+  );
+}
+
+async function handleApprovalSign(): Promise<void> {
+  if (busy || !approvalLink || !approvalRecord || approvalSettled) return;
+  const active = startOperation(
+    "パスキーで署名しています",
+    "端末のパスキー認証を完了すると共有リンクが有効化されます。",
+    false,
+  );
+  try {
+    const approved = await signAndApproveTransfer(approvalLink, approvalRecord);
+    approvalSettled = true;
+    element("approval-controls").hidden = true;
+    element("approval-issued-panel").hidden = false;
+    element("approval-signature-detail").textContent =
+      `${approved.signature.label} · ${approved.signature.keyFingerprint} · ${formatExpiry(approved.signature.signedAt)}`;
+    if (approvalLink.readToken) {
+      const shareUrl = buildReadUrl(window.location.origin, {
+        id: approvalLink.id,
+        readToken: approvalLink.readToken,
+        key: approvalLink.key,
+      });
+      approvalReadLinkInput.value = shareUrl;
+      element("approval-read-link-wrap").hidden = false;
+    } else {
+      element("approval-read-link-wrap").hidden = true;
+    }
+    setStatus(
+      "success",
+      "承認して共有リンクを発行しました。",
+      "エージェント側または上の欄から共有リンクを確認できます。",
+    );
+  } catch (error) {
+    setStatus(
+      "error",
+      "署名承認できませんでした。",
+      error instanceof Error ? error.message : "もう一度お試しください。",
+    );
+  } finally {
+    endOperation(active);
+  }
+}
+
+async function handleApprovalReject(): Promise<void> {
+  if (busy || !approvalLink || !approvalRecord || approvalSettled) return;
+  const active = startOperation(
+    "承認を拒否し、データを削除しています",
+    "暗号文を即時無効化・削除します。",
+    false,
+  );
+  try {
+    await rejectApproval(approvalLink);
+    approvalSettled = true;
+    element("approval-controls").hidden = true;
+    setStatus(
+      "success",
+      "承認を拒否し、即時削除しました。",
+      "共有リンクは発行されず、暗号データは永久に無効化されました。",
+    );
+  } catch (error) {
+    setStatus("error", "拒否処理に失敗しました。", failureDetail(error, "manage"));
+  } finally {
+    endOperation(active);
+  }
+}
+
 function showInvalid(detail: string): void {
   setView("invalid");
   element("invalid-description").textContent = detail;
@@ -504,19 +874,39 @@ function showInvalid(detail: string): void {
 }
 
 function clearPrivateState(): void {
+  readLinkCurrent = null;
+  inspected = null;
   opened = null;
   managementLink = null;
   managementRecord = null;
+  approvalLink = null;
+  approvalRecord = null;
+  approvalSettled = false;
   created = null;
   createdRevoked = false;
   textBlob = null;
   textValue = "";
   readLinkInput.value = "";
   manageLinkInput.value = "";
+  approvalReadLinkInput.value = "";
+  passphraseInput.value = "";
+  receiverCodeInput.value = "";
+  approvalPassphraseInput.value = "";
   element("received-text").textContent = "";
   element("receive-name").textContent = "";
   element("received-text-panel").hidden = true;
   element("receiver-browser-guide").hidden = true;
+  element("receiver-signature").hidden = true;
+  element("receiver-burn-notice").hidden = true;
+  element("receiver-passphrase-panel").hidden = true;
+  element("received-file-card").hidden = false;
+  element("created-badges").hidden = true;
+  element("approval-passphrase-panel").hidden = true;
+  element("approval-preview-wrap").hidden = true;
+  element("approval-preview-text").textContent = "";
+  element("approval-preview-text").hidden = true;
+  element("approval-controls").hidden = false;
+  element("approval-issued-panel").hidden = true;
   for (const url of objectUrls) URL.revokeObjectURL(url);
   objectUrls.clear();
 }
@@ -532,6 +922,8 @@ function reset(): void {
   clearPrivateState();
   selectedFile = null;
   sendForm.reset();
+  element("passphrase-panel").hidden = true;
+  element("passkey-panel").hidden = true;
   element("file-selection").hidden = true;
   element("selected-name").textContent = "";
   element("selected-size").textContent = "";
@@ -546,6 +938,15 @@ function reset(): void {
   fileTab.focus();
 }
 
+function scrubFragment(marker: "#r" | "#m" | "#a"): void {
+  // 秘密鍵・トークンをメモリへ取り込んだ直後にURLバー・履歴から消去し、スクショ・画面共有・履歴同期での漏洩を軽減する。
+  try {
+    window.history.replaceState(null, "", `${window.location.pathname}${marker}`);
+  } catch {
+    /* ignore in restricted history contexts */
+  }
+}
+
 async function route(): Promise<void> {
   const version = ++routeVersion;
   controller?.abort();
@@ -554,42 +955,47 @@ async function route(): Promise<void> {
   clearPrivateState();
   status.hidden = true;
   delete status.dataset.state;
-  if (!window.location.hash) {
+  const hash = window.location.hash;
+  if (!hash) {
     setView("sender");
     refreshControls();
     return;
   }
-  if (window.location.hash.startsWith("#r=")) {
+  if (hash === "#r" || hash === "#m" || hash === "#a") {
+    showInvalid(COPY[lang].scrubbedReload);
+    refreshControls();
+    return;
+  }
+  if (hash.startsWith("#r=")) {
     try {
       const link = parseReadLink(window.location.href);
+      readLinkCurrent = link;
+      scrubFragment("#r");
       setView("receiver");
       const active = startOperation(
         "お届けものを確認しています",
-        "ファイル名と期限を、この端末で復号します。",
+        "メタデータと署名を、この端末で確認します。",
       );
       try {
-        const transfer = await openTransfer(link, { signal: active.signal });
+        const info = await inspectTransfer(link, { signal: active.signal });
         if (version !== routeVersion || active.signal.aborted) return;
-        opened = transfer;
-        element("receive-name").textContent = transfer.manifest.name;
-        element("receive-size").textContent =
-          `${transfer.manifest.kind === "text" ? "文章" : "ファイル"} · ${formatSize(transfer.manifest.size)}`;
-        setExpiry("receive-expiry", transfer.expiresAt);
-        element("receiver-browser-guide").hidden = !needsNativeSave(transfer.manifest);
-        element("receive-button-label").textContent =
-          transfer.manifest.kind === "text"
-            ? "文章を開く"
-            : needsNativeSave(transfer.manifest)
-              ? "保存先を選んで受け取る"
-              : "ファイルを保存する";
-        if (needsNativeSave(transfer.manifest) && !supportsNativeSave(window.showSaveFilePicker)) {
-          setStatus("error", "このブラウザーでは受け取れません。", LARGE_FILE_GUIDE);
-        } else {
+        inspected = info;
+        renderSignatureBanner(info.signatureVerification);
+        element("receiver-burn-notice").hidden = !info.burnAfterRead;
+        setExpiry("receive-expiry", info.expiresAt);
+        if (info.hasPassphrase) {
+          element("received-file-card").hidden = true;
+          element("receiver-passphrase-panel").hidden = false;
           setStatus(
             "success",
-            "受け取る準備ができました。",
-            "内容は、受け取りボタンを押すまでダウンロードしません。",
+            "合言葉で保護されています。",
+            "別経路で受け取った合言葉を入力して内容を確認してください。",
           );
+          receiverCodeInput.focus();
+        } else {
+          const transfer = await info.decrypt(undefined, active.signal);
+          if (version !== routeVersion || active.signal.aborted) return;
+          presentOpenedTransfer(transfer);
         }
       } catch (error) {
         if (version === routeVersion)
@@ -609,9 +1015,43 @@ async function route(): Promise<void> {
           "共有リンクが不完全です。送った相手に、リンク全体を送り直してもらってください。",
         );
     }
-  } else if (window.location.hash.startsWith("#m=")) {
+  } else if (hash.startsWith("#a=")) {
+    try {
+      const link = parseApprovalLink(window.location.href);
+      scrubFragment("#a");
+      approvalLink = link;
+      setView("approval");
+      const active = startOperation(
+        "承認待ちデータを確認しています",
+        "暗号文ハッシュとファイル情報を、この端末で復号確認します。",
+        false,
+      );
+      try {
+        const record = await getApproval(link, active.signal);
+        if (version !== routeVersion) return;
+        approvalRecord = record;
+        await renderApprovalDetails(link, record);
+        setStatus(
+          "success",
+          "内容を確認してください。",
+          "問題なければ「パスキーで署名して共有リンクを発行」を押してください。",
+        );
+        element("approval-title").focus();
+      } catch (error) {
+        if (version === routeVersion) showInvalid(failureDetail(error, "manage"));
+      } finally {
+        endOperation(active);
+      }
+    } catch {
+      if (version === routeVersion)
+        showInvalid(
+          "承認リンクが不完全です。エージェントが提示した承認リンク全体を確認してください。",
+        );
+    }
+  } else if (hash.startsWith("#m=")) {
     try {
       const link = parseManageLink(window.location.href);
+      scrubFragment("#m");
       managementLink = link;
       setView("management");
       const active = startOperation(
@@ -663,6 +1103,9 @@ async function checkService(): Promise<void> {
   }
 }
 
+langToggleButton.addEventListener("click", () => {
+  applyLanguage(lang === "ja" ? "en" : "ja", true);
+});
 fileTab.addEventListener("click", () => setMode("file"));
 textTab.addEventListener("click", () => setMode("text"));
 for (const tab of [fileTab, textTab])
@@ -690,6 +1133,67 @@ textInput.addEventListener("input", () => {
   element("text-size").textContent =
     `${formatSize(new TextEncoder().encode(textInput.value).byteLength)} / 100 MB`;
 });
+usePassphraseCheckbox.addEventListener("change", () => {
+  element("passphrase-panel").hidden = !usePassphraseCheckbox.checked;
+  if (!usePassphraseCheckbox.checked) passphraseInput.value = "";
+  else passphraseInput.focus();
+});
+usePasskeyCheckbox.addEventListener("change", () => {
+  element("passkey-panel").hidden = !usePasskeyCheckbox.checked;
+  if (sessionPasskey) {
+    element("passkey-status").textContent =
+      `登録済み: ${sessionPasskey.label} (${sessionPasskey.keyFingerprint})`;
+  }
+});
+registerPasskeyButton.addEventListener("click", () => {
+  void handleRegisterPasskey("passkey-status");
+});
+approvalRegisterButton.addEventListener("click", () => {
+  void handleRegisterPasskey();
+});
+approvalUnlockButton.addEventListener("click", async () => {
+  if (busy || !approvalLink || !approvalRecord) return;
+  try {
+    await renderApprovalDetails(approvalLink, approvalRecord, approvalPassphraseInput.value);
+    setStatus("success", "合言葉で内容を復号確認しました。");
+  } catch {
+    setStatus("error", "合言葉が一致しません。", "設定した合言葉を確認してください。");
+  }
+});
+approvalPreviewButton.addEventListener("click", async () => {
+  if (busy || !approvalLink || !approvalRecord) return;
+  const active = startOperation("本文をローカルで復号しています", "", false);
+  try {
+    const text = await previewApprovalText(
+      approvalLink,
+      approvalRecord,
+      approvalPassphraseInput.value || undefined,
+      active.signal,
+    );
+    const pre = element("approval-preview-text");
+    pre.textContent = text;
+    pre.hidden = false;
+    setStatus("success", "本文を復号しました。", "内容を確認してから署名承認してください。");
+  } catch (error) {
+    setStatus(
+      "error",
+      "プレビューできませんでした。",
+      error instanceof Error ? error.message : failureDetail(error, "receive"),
+    );
+  } finally {
+    endOperation(active);
+  }
+});
+approvalSignButton.addEventListener("click", () => {
+  void handleApprovalSign();
+});
+approvalRejectButton.addEventListener("click", () => {
+  void handleApprovalReject();
+});
+element("copy-approval-read").addEventListener("click", () => {
+  void copy(approvalReadLinkInput.value, "共有リンク", approvalReadLinkInput);
+});
+
 dropzone.addEventListener("dragenter", (event) => {
   event.preventDefault();
   if (busy || view !== "sender") return;
@@ -711,7 +1215,6 @@ dropzone.addEventListener("drop", (event) => {
   dropzone.classList.remove("is-dragging");
   acceptFiles(event.dataTransfer?.files);
 });
-// Dropping outside the target must not navigate away to the local file.
 window.addEventListener("dragover", (event) => event.preventDefault());
 window.addEventListener("drop", (event) => event.preventDefault());
 sendForm.addEventListener("submit", (event) => {
@@ -730,6 +1233,15 @@ element("copy-read").addEventListener("click", () => {
 });
 element("copy-manage").addEventListener("click", () => {
   void copy(manageLinkInput.value, "管理リンク", manageLinkInput);
+});
+unlockPassphraseButton.addEventListener("click", () => {
+  void unlockReceiverPassphrase();
+});
+receiverCodeInput.addEventListener("keydown", (event) => {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    void unlockReceiverPassphrase();
+  }
 });
 receiveButton.addEventListener("click", () => {
   void receive();
@@ -766,5 +1278,6 @@ window.setInterval(() => {
     );
   }
 }, 1000);
+applyLanguage(lang, false);
 void route();
 void checkService();

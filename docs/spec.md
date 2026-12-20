@@ -1,35 +1,63 @@
-# send v1 仕様
+# send v2 仕様（v1 後方互換）
 
 ## 製品の範囲
-1件につきファイル1個（10,000,000,000 bytes＝10GBまで）、または文章（100,000,000 bytesまで）。登録不要。期限は1時間・24時間（既定）・7日。期限変更・上書き・一度だけの閲覧・パスワード・複数ファイル・課金はv1に入れない。
+1件につきファイル1個（10,000,000,000 bytes＝10 GBまで）、または文章（100,000,000 bytes＝100 MBまで）。アカウント登録は不要。期限は1時間・24時間（既定）・7日。
 
-送信は4MiBずつ暗号化する。100MB超のファイル受信はPC版Chrome/EdgeのFile System Access APIへ1チャンクずつ認証・復号して書き込み、全体確認後だけcloseして保存を確定する。失敗・キャンセルはabortする。非対応ブラウザーは大容量の本文を取得する前に拒否して案内する。100MB以下と文章は従来のBlob方式であり、端末のメモリ制約が残る。ファイルを自動表示・実行しない。
+v2 では v1 の即時匿名転送・既存 v1 リンクの復号と管理失効を完全に維持しつつ、以下を追加する：
+- **1回閲覧で自動消滅（Burn after read）**：1人目の正当な受信者が全チャンクを読み切った瞬間に原子的に失効し、2回目以降は 404 ＋ R2 物理削除＆永久ゼロバイト fence。
+- **別経路の合言葉（パスコード）**：PBKDF2-SHA256（既定 600,000 回）＋ `#fragment` ルート鍵を HKDF-SHA256 で合成。合言葉はサーバーに送らない。誤入力しても 1回閲覧リンクを消費しない。
+- **エージェント準備 → ユーザーパスキー署名承認フロー（Pending → Passkey Sign → Issued）**：CLI／ローカル MCP が暗号化して `pending_approval`（第三者には 404）でアップロードし、ユーザーがブラウザで内容と暗号文ハッシュを確認して WebAuthn ES256 パスキーで署名して初めて共有リンクを有効化（`ready`）する。ブラウザ単体でのパスキー署名付き送信にも対応。
+- **ゼロ依存 CLI・ローカル stdio MCP・リモート read-only MCP（SEP-2640）・`/SKILL.md` 配布**。
+- **配信アセットの GitHub 公式ビルドマニフェスト毎回照合（Fail-Closed）**。
+
+100 MB超のファイル受信は PC版 Chrome/Edge の File System Access API へ 4 MiB ずつ認証・復号して書き込み、全体確認後だけ close して確定する。失敗・キャンセルは abort する。100 MB以下と文章は Blob 方式。ファイルを自動表示・実行しない。
 
 ## 暗号とリンク
-Web Cryptoで32bytesのルート鍵・32bytesの閲覧秘密・32bytesの管理秘密、16bytesのIDを毎送信生成。canonical base64url、パディングなし。ID22文字、秘密とSHA-256ダイジェスト43文字。root keyからHKDF-SHA256（saltはIDのUTF-8、infoは`send/v1/manifest`または`send/v1/chunk`）で独立したAES-256-GCM鍵を導出。各暗号文はランダム12bytes nonce || ciphertext || 16bytes tag。AADはmanifest=`send/v1/<id>/manifest`、chunk=`send/v1/<id>/chunk/<index>`のUTF-8。チャンクは4,194,304bytes、空ファイルも1チャンク。chunkCount=max(1,ceil(size/CHUNK_BYTES)); cipherBytes=size+28*chunkCount。同一送信のチャンクは一度のみアップロード可能、内容更新禁止。
+Web Crypto で 32 bytes のルート鍵・閲覧秘密・管理秘密（v2 承認時はさらに独立した 32 bytes の承認秘密）、16 bytes の ID を毎送信生成。canonical base64url（パディングなし）。ID 22文字、秘密・SHA-256 ダイジェスト 43文字。
 
-閲覧リンク=`<origin>/#r=<id>.<readToken>.<key>`。管理リンク=`<origin>/#m=<id>.<manageToken>`。fragmentをURL queryやpathnameに移さない。管理秘密は閲覧リンクに含めない。サーバーへ送るのは閲覧/管理秘密のSHA-256ハッシュ（作成時）、その後Authorizationヘッダーに権限秘密。復号鍵は一切送らない。作成・復号はバージョン、ID、chunks、size、ttlを暗号認証とともに検証する。manifestには平文で名前・mime・size等が含まれるが送信前に暗号化する。
+- **v1（後方互換）**：
+  - `HKDF-SHA256(ikm=rootKey, salt=utf8(id), info="send/v1/manifest" | "send/v1/chunk")` → AES-256-GCM 鍵。
+  - AAD: `send/v1/<id>/manifest`、`send/v1/<id>/chunk/<index>`。
+- **v2**：
+  - 合言葉なし：`HKDF-SHA256(ikm=rootKey, salt=utf8(id), info="send/v2/manifest" | "send/v2/chunk")`。
+  - 合言葉あり：ランダム 16 bytes の `passphraseSalt` を生成し、`passKey = PBKDF2-SHA256(utf8(passphrase), salt=utf8("send/v2/passphrase/<id>/") || passphraseSalt, iterations=600000, 256bit)` を導出、`ikm = rootKey || passKey` から `HKDF-SHA256(..., info="send/v2/manifest+passphrase" | "send/v2/chunk+passphrase")` を導出。
+  - AAD: `send/v2/<id>/manifest/<burn01>/<pass01>`、`send/v2/<id>/chunk/<index>/<burn01>/<pass01>`。`burnAfterRead` や `hasPassphrase` の改ざんを暗号学的に検知する。
+  - 暗号文整合性：`manifestSha256 = SHA-256(encryptedManifestBytes)`、`chunksRootSha256 = SHA-256(chunkSha256[0] + "\n" + ...)`。
 
-## API（同一オリジンのみ）
-すべてJSONエラー`{error: string}`。readはBearer readToken、manageはBearer manageToken。
-- GET `/api/health`: `{ok:true,uploadsEnabled:boolean,maxPlainBytes:number}`。
-- POST `/api/transfers`: Origin必須、application/json、CreateRequest、201 `{id,expiresAt}`。TTLは作成時から開始、upload締切は作成から24時間または共有期限の早い方。送受信の自動再開はしない。
-- PUT `/api/transfers/:id/chunks/:index`: manage、Origin必須、application/octet-stream、正確な暗号文長。201。再送は409（v1自動再送なし）。
-- POST `/api/transfers/:id/complete`: manage、Origin必須、application/json body `{}`、全チャンク確認後ready、200 `{id,expiresAt}`。readyで同じ完了は冪等。
-- GET `/api/transfers/:id`: read、readyのみ。TransferRecord。未認証/欠落/expired/revokedは同じ404。
-- GET `/api/transfers/:id/chunks/:index`: read、ready、期限未到来のみ。application/octet-stream。復号後にダウンロードする。
-- GET `/api/transfers/:id/manage`: manage、ManageRecord。復号鍵なし。
-- DELETE `/api/transfers/:id`: manage、Origin必須、失効後204。失効は即座に読み取りを拒否し、削除失敗はGC再試行。ダウンロード済み・すでに開始した配信の停止は保証しない。
+### フラグメント専用リンクと URL バー自動消去
+- 閲覧リンク：`<origin>/#r=<id>.<readToken>.<key>`
+- 管理リンク：`<origin>/#m=<id>.<manageToken>`
+- 承認リンク：`<origin>/#a=<id>.<approvalToken>.<key>[.<readToken>]`
+
+fragment を query や pathname に移さない。復号鍵・合言葉はサーバーへ一切送らない。ブラウザでリンクを開いた直後に秘密をメモリへ取り込み、`history.replaceState` で URL バーを `#r` / `#m` / `#a`（秘密なし）へ即時置換する。
+
+## パスキー署名承認（WebAuthn ES256）
+- メールアドレス不要。登録時にランダム 32 bytes の `userHandle` と表示ラベル（`send-XXXXXXXX` 等）のみを使用。`pubKeyCredParams: [{ alg: -7 }]`（ES256 / P-256）、`residentKey: "required"`、`userVerification: "required"`、`attestation: "none"`。
+- 承認時の WebAuthn `challenge` は、以下の正規化 JSON ペイロードの SHA-256（base64url）に厳格バインドする：
+  `{ v: 2, action: "send-approve", id, manifestSha256, chunksRootSha256, chunkCount, cipherBytes, ttlSeconds, burnAfterRead, hasPassphrase, expiresAt, approvalNonce }`
+- サーバーは登録済み公開鍵 SPKI で ES256 署名・origin・rpIdHash・UP/UV フラグ・単調増加 signCount を検証し、通過時のみ guarded SQL で `state = 'ready'` へ遷移し、`PasskeySignatureEvidence` を保存する。
+- 受信側（ブラウザ・CLI・ローカル MCP）はサーバーを信用せず、クライアント側の Web Crypto で `PasskeySignatureEvidence` と `manifestSha256` / `chunksRootSha256` を独立検証して結果と鍵フィンガープリントを表示する。
+
+## API（`/api/*` は同一オリジンのみ）
+すべて JSON エラー `{error: string}`。`read` は Bearer `readToken`、`manage` は Bearer `manageToken`、`approve` は Bearer `approvalToken`。
+- `GET /api/health`: `{ok:true,uploadsEnabled:boolean,maxPlainBytes:number}`。
+- `POST /api/passkeys/register/options` / `POST /api/passkeys/register/verify`: パスキー登録（Origin 必須・レート制限あり）。
+- `POST /api/transfers`: v1（7フィールド）または v2（`version: 2`, `burnAfterRead`, `passphraseSalt`, `passphraseIterations`, `requireApproval`, `approvalTokenHash`, `approvalTtlSeconds`）を作成。201。
+- `PUT /api/transfers/:id/chunks/:index`: manage、Origin 必須、`application/octet-stream`、正確な暗号文長。各チャンクの SHA-256 も記録。201。
+- `POST /api/transfers/:id/complete`: manage、Origin 必須、`{}`。全チャンク確認後に `chunksRootSha256` を確定。`requireApproval=true` なら `pending_approval`（未公開・read は 404）、それ以外は `ready`。
+- `GET /api/transfers/:id`: read、`ready` かつ未 claim のみ。**1回閲覧でもこの段階では burn しない**（メタデータ確認・誤合言葉リトライ安全）。未認証・未承認・期限切れ・失効・burn 済みは一律 404。
+- `POST /api/transfers/:id/claim`: read、Origin 必須、1回閲覧転送に対して原子的に 1 回だけ `claimToken`（`X-Send-Claim`）を発行。2回目・競合は 404。
+- `GET /api/transfers/:id/chunks/:index`: read（1回閲覧は `X-Send-Claim` 必須）。1回閲覧の最終チャンク配信時に原子的に `revoked` へ遷移し、R2 を永久ゼロバイト fence 化する。
+- `GET /api/transfers/:id/approval` / `GET /api/transfers/:id/approval/chunks/:index`: approve、承認待ち内容の復号確認・テキストプレビュー用。
+- `POST /api/transfers/:id/approval/options` / `POST /api/transfers/:id/approval/verify`: approve、Origin 必須、パスキー署名で `ready` へ遷移。
+- `POST /api/transfers/:id/approval/reject`: approve、Origin 必須、即座に `revoked` ＆ R2 永久ゼロバイト fence 化＋予約解放。
+- `GET /api/transfers/:id/manage` / `DELETE /api/transfers/:id`: 状態確認・手動失効。
+
+## 公開 MCP・Skill・ビルドマニフェスト配布
+- `GET /SKILL.md`: `skills/send/SKILL.md` とバイト一致する Markdown を配信。
+- `GET /.well-known/mcp.json`: リモート MCP・ローカル stdio MCP・SEP-2640 Skill の Discovery JSON。
+- `GET /.well-known/build-manifest.json`: ビルド時に決定的に生成された全静的ファイル＋`/SKILL.md` の SHA-256 とコミット SHA。
+- `POST /mcp`: stateless Streamable HTTP JSON-RPC 2.0 の read-only MCP（`get_service_info`, `get_protocol_spec`, `verify_passkey_signature`, `resources/read` `skill://send/SKILL.md`, SEP-2640 `skills/list` / `skills/get`）。平文・復号鍵は一切受け付けない。CORS 許可なし、`Sec-Fetch-Site: cross-site` 拒否。
 
 ## Backend safety
-D1/R2はsend専用。R2公開アクセス禁止。AES鍵・生のcapabilityはDBに保存しない。Origin/Host固定、CORS許可なし、encoded pathとquery credentials拒否、404 enumeration resistance、no-store、no-referrer、nosniff、CSP selfのみ、frame禁止。static/API共に同じヘッダーを実HTTPで検証。生IPは保存せず日別HMAC。secret未設定ではcreate fail closed。公開createはUPLOADS_ENABLED=trueの明示が必要。
-
-作成枠はguarded INSERTで原子的に制限。IPごと10分5件、全体UTC日100件、保留/公開/削除待ち暗号文の予約総容量100GB。容量上限に達すると新規作成を拒否する。bytesとchunkCount整合性はserverとD1で検証。最大2385チャンク。期限切れ/失効GCは上限付き1分cronであり、物理回収が確認できるまで予約を解放しない。
-
-未確定writing leaseは時刻だけで回収しない。失効後、同じimmutable object keyに条件付きで永久ゼロバイトfenceを置き、古いIf-None-Match PUTの復活を防止してからleaseを回収する。通常のciphertextは削除し、fenceとID tombstoneは保持する。fenceを消すbucket-wide lifecycleや手作業の一括削除は禁止。物理回収失敗は予約を保持して後続GCで再試行する。
-
-## UI
-日本語。ギガサイト便に揃えたShadcnの構造×Bootstrap 2のやわらかい光沢（`docs/plans/2026-10-16-giga-style.md`）、白地と墨色、txtの青のアクセント。広告/分析/外部fontsなし。ファイル選択と本当に動くdrag&drop、文章タブ、期限select、進行とキャンセル、完了後閲覧リンクと管理リンクを別々にコピー。履歴に復号鍵を自動保存しない。復号失敗/expired/disabled/networkは具体的な案内。管理リンクは本人保管、紛失時復旧不可。スクリーンリーダーlabel、keyboard、live status、mobile、reduced-motionに対応。
-
-## 公開前の限界
-リンク所持者は転送可能。サービス運営や依存配信経路による悪意あるJS差し替え・感染端末・拡張機能はWeb E2EE単体では防げない。サイズ/期限/IP等メタデータは見える。ウイルス検査なし。独立した第三者の暗号/セキュリティ監査は未実施。初期版として公開し、ブラウザー対応制約と限界をUI・/policy.htmlで明示する。実iPhoneの大容量受信は未対応。通報先は運営の公開連絡先を利用し、転送IDのみで失効処理できる。鍵・共有リンク全体を通報で集めない。
+D1/R2 は send 専用。R2 公開アクセス禁止。AES 鍵・平文・合言葉・生 capability・生 IP は DB に保存しない。Origin/Host 固定、CORS 許可なし、404 enumeration resistance、`Cache-Control: no-store, no-transform`、`Referrer-Policy: no-referrer`、`X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Strict-Transport-Security`、厳格 CSP（`script-src 'self'; require-trusted-types-for 'script'`）。作成枠は guarded SQL で原子的に制限（IP ごと 10 分 5 件・全体 UTC 日 100 件・総予約容量 100 GB）。未確定 writing lease・1回閲覧完了・承認拒否チャンクは永久ゼロバイト fence で保護する。

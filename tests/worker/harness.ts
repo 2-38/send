@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
@@ -204,8 +204,12 @@ function wrapped(env, ctx) {
     }),
   );
   const db = await mf.getD1Database("DB");
-  const migration = `${root}migrations/0001.sql`;
-  await db.exec(await readFile(migration, "utf8"));
+  const migrationFiles = (await readdir(`${root}migrations`))
+    .filter((file) => file.endsWith(".sql"))
+    .sort();
+  for (const file of migrationFiles) {
+    await db.exec(await readFile(`${root}migrations/${file}`, "utf8"));
+  }
   bucket = await mf.getR2Bucket("CIPHERTEXT");
   return { mf, db, bucket };
 }

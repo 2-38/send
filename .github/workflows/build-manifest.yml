@@ -1,0 +1,51 @@
+name: Build Manifest Trust Anchor
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-manifest-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish-manifest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CF_SEND_TELEMETRY: "false"
+      DO_NOT_TRACK: "1"
+      WRANGLER_SEND_METRICS: "false"
+      GITHUB_SHA: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Verify emitted build manifest
+        run: |
+          MANIFEST=".cloudflare/output/v1/workers/default/assets/.well-known/build-manifest.json"
+          test -f "$MANIFEST"
+          cat "$MANIFEST"
+          cp "$MANIFEST" build-manifest.json
+      - name: Publish immutable GitHub Release trust anchor for commit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          SHORT_SHA="${GITHUB_SHA:0:12}"
+          TAG="build-${SHORT_SHA}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; skipping."
+            exit 0
+          fi
+          gh release create "$TAG" build-manifest.json \
+            --target "$GITHUB_SHA" \
+            --title "Build Manifest ${SHORT_SHA}" \
+            --notes "Deterministic static asset SHA-256 manifest for commit ${GITHUB_SHA}. Used by send CLI/MCP fail-closed deployment verification."

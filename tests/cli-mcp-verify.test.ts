@@ -1,0 +1,650 @@
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { verifyDeployment } from "../bin/lib/verify.mjs";
+import { encodeBase64Url } from "../src/client/crypto";
+import { rawToDerP256 } from "../src/shared/webauthn";
+import { startWorker } from "./worker/harness";
+
+function sha256Hex(buf: Buffer | string): string {
+  return createHash("sha256").update(buf).digest("hex");
+}
+
+function cborUint(major: number, n: number): Uint8Array {
+  const prefix = major << 5;
+  if (n < 24) return new Uint8Array([prefix | n]);
+  if (n < 256) return new Uint8Array([prefix | 24, n]);
+  return new Uint8Array([prefix | 25, (n >> 8) & 0xff, n & 0xff]);
+}
+function cborNegInt(n: number): Uint8Array {
+  return cborUint(1, -1 - n);
+}
+function cborBytes(b: Uint8Array): Uint8Array {
+  const hdr = cborUint(2, b.length);
+  const out = new Uint8Array(hdr.length + b.length);
+  out.set(hdr);
+  out.set(b, hdr.length);
+  return out;
+}
+function cborText(s: string): Uint8Array {
+  const b = new TextEncoder().encode(s);
+  const hdr = cborUint(3, b.length);
+  const out = new Uint8Array(hdr.length + b.length);
+  out.set(hdr);
+  out.set(b, hdr.length);
+  return out;
+}
+function concatBytes(...parts: Uint8Array[]): Uint8Array<ArrayBuffer> {
+  const total = parts.reduce((sum, p) => sum + p.length, 0);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.length;
+  }
+  return out;
+}
+function cborMap(entries: [Uint8Array, Uint8Array][]): Uint8Array {
+  return concatBytes(cborUint(5, entries.length), ...entries.flat());
+}
+
+async function startFixtureServer(
+  handler: (req: http.IncomingMessage, res: http.ServerResponse) => void | Promise<void>,
+): Promise<{ server: http.Server; origin: string }> {
+  const server = http.createServer((req, res) => {
+    Promise.resolve(handler(req, res)).catch((err) => {
+      res.statusCode = 500;
+      res.end(String(err));
+    });
+  });
+  await new Promise<void>((yes) => server.listen(0, "127.0.0.1", yes));
+  const addr = server.address();
+  if (!addr || typeof addr === "string") throw new Error("no addr");
+  return { server, origin: `http://127.0.0.1:${addr.port}` };
+}
+
+function runCli(
+  args: string[],
+  opts: { stdin?: string; env?: Record<string, string> } = {},
+): Promise<{ code: number; stdout: string; stderr: string }> {
+  return new Promise((resolvePromise) => {
+    const child = spawn(process.execPath, [resolve("bin/send.mjs"), ...args], {
+      env: { ...process.env, ...opts.env },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (d) => {
+      stdout += d.toString("utf8");
+    });
+    child.stderr.on("data", (d) => {
+      stderr += d.toString("utf8");
+    });
+    child.on("close", (code) => resolvePromise({ code: code ?? 1, stdout, stderr }));
+    if (opts.stdin !== undefined) {
+      child.stdin.write(opts.stdin);
+    }
+    child.stdin.end();
+  });
+}
+
+async function callMcpStdio(
+  messages: unknown[],
+  env: Record<string, string> = {},
+): Promise<Array<Record<string, unknown>>> {
+  return new Promise((resolvePromise, reject) => {
+    const child = spawn(process.execPath, [resolve("bin/send-mcp.mjs")], {
+      env: { ...process.env, ...env },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let buf = "";
+    let stderr = "";
+    const responses: Array<Record<string, unknown>> = [];
+    const expectedCount = messages.filter(
+      (m) => typeof (m as { id?: unknown }).id !== "undefined",
+    ).length;
+
+    child.stdout.on("data", (chunk) => {
+      buf += chunk.toString("utf8");
+      const lines = buf.split("\n");
+      buf = lines.pop() ?? "";
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        responses.push(JSON.parse(line) as Record<string, unknown>);
+        if (responses.length >= expectedCount) {
+          child.stdin.end();
+        }
+      }
+    });
+    child.stderr.on("data", (d) => {
+      stderr += d.toString("utf8");
+    });
+    child.on("close", (code) => {
+      if (responses.length < expectedCount) {
+        reject(new Error(`MCP exited (${code}) before responses. stderr: ${stderr}`));
+      } else {
+        resolvePromise(responses);
+      }
+    });
+    for (const msg of messages) {
+      child.stdin.write(`${JSON.stringify(msg)}\n`);
+    }
+  });
+}
+
+describe("fail-closed deployment verification against GitHub trust anchor", () => {
+  const servers: http.Server[] = [];
+  afterEach(async () => {
+    for (const s of servers.splice(0)) {
+      await new Promise<void>((yes) => s.close(() => yes()));
+    }
+  });
+
+  it("verifies live assets byte-for-byte against GitHub release manifest and fails closed on 1-byte tamper or script injection", async () => {
+    const commit = "a".repeat(40);
+    const jsBytes = Buffer.from("console.log('clean');\n", "utf8");
+    const cssBytes = Buffer.from("body{color:#111}\n", "utf8");
+    const skillBytes = Buffer.from("# send skill\n", "utf8");
+    const indexHtml = Buffer.from(
+      `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body>ok</body></html>`,
+      "utf8",
+    );
+    const officialManifest = {
+      schema: 1,
+      repository: "kandotrun/send",
+      commit,
+      builtAt: "2026-12-20T00:00:00.000Z",
+      files: {
+        "/": sha256Hex(indexHtml),
+        "/assets/app.css": sha256Hex(cssBytes),
+        "/assets/app.js": sha256Hex(jsBytes),
+        "/SKILL.md": sha256Hex(skillBytes),
+      },
+    };
+
+    let tamperJs = false;
+    let injectScript = false;
+    let dropGithubRelease = false;
+
+    const gh = await startFixtureServer((req, res) => {
+      if (dropGithubRelease) {
+        res.statusCode = 404;
+        res.end(JSON.stringify({ message: "Not Found" }));
+        return;
+      }
+      if (req.url === `/repos/kandotrun/send/releases/tags/build-${commit.slice(0, 12)}`) {
+        res.setHeader("Content-Type", "application/json");
+        res.end(
+          JSON.stringify({
+            tag_name: `build-${commit.slice(0, 12)}`,
+            draft: false,
+            target_commitish: commit,
+            assets: [
+              {
+                name: "build-manifest.json",
+                browser_download_url: `${gh.origin}/download/build-manifest.json`,
+              },
+            ],
+          }),
+        );
+        return;
+      }
+      if (req.url === "/download/build-manifest.json") {
+        res.setHeader("Content-Type", "application/json");
+        res.end(JSON.stringify(officialManifest));
+        return;
+      }
+      res.statusCode = 404;
+      res.end("not found");
+    });
+    servers.push(gh.server);
+
+    const site = await startFixtureServer((req, res) => {
+      res.setHeader(
+        "Content-Security-Policy",
+        "default-src 'none'; script-src 'self'; style-src 'self'; require-trusted-types-for 'script'",
+      );
+      if (req.url === "/.well-known/build-manifest.json") {
+        res.setHeader("Content-Type", "application/json");
+        res.end(JSON.stringify(officialManifest));
+        return;
+      }
+      if (req.url === "/") {
+        res.setHeader("Content-Type", "text/html");
+        res.end(
+          injectScript
+            ? Buffer.from(`${indexHtml.toString("utf8")}<script>alert(1)</script>`)
+            : indexHtml,
+        );
+        return;
+      }
+      if (req.url === "/assets/app.js") {
+        res.setHeader("Content-Type", "text/javascript");
+        res.end(tamperJs ? Buffer.from("console.log('clean');!\n") : jsBytes);
+        return;
+      }
+      if (req.url === "/assets/app.css") {
+        res.setHeader("Content-Type", "text/css");
+        res.end(cssBytes);
+        return;
+      }
+      if (req.url === "/SKILL.md") {
+        res.setHeader("Content-Type", "text/markdown");
+        res.end(skillBytes);
+        return;
+      }
+      res.statusCode = 404;
+      res.end("not found");
+    });
+    servers.push(site.server);
+
+    // 1. Clean deployment passes byte-for-byte
+    const ok = await verifyDeployment(site.origin, {
+      githubApiBase: gh.origin,
+      allowCustomAssetHosts: true,
+    });
+    expect(ok.verified).toBe(true);
+    expect(ok.commit).toBe(commit);
+    expect(ok.checkedFiles).toBe(4);
+
+    // 2. 1-byte tamper in JS -> fails closed
+    tamperJs = true;
+    await expect(
+      verifyDeployment(site.origin, { githubApiBase: gh.origin, allowCustomAssetHosts: true }),
+    ).rejects.toThrow(/\/assets\/app\.js|mismatch/i);
+    tamperJs = false;
+
+    // 3. Injected inline script in HTML -> fails closed
+    injectScript = true;
+    await expect(
+      verifyDeployment(site.origin, { githubApiBase: gh.origin, allowCustomAssetHosts: true }),
+    ).rejects.toThrow(/mismatch|script/i);
+    injectScript = false;
+
+    // 4. Missing GitHub release trust anchor -> fails closed
+    dropGithubRelease = true;
+    await expect(
+      verifyDeployment(site.origin, { githubApiBase: gh.origin, allowCustomAssetHosts: true }),
+    ).rejects.toThrow(/GitHub|release|trust/i);
+  });
+});
+
+describe("zero-dependency CLI and local stdio MCP against real Worker D1/R2", () => {
+  let active: Awaited<ReturnType<typeof startWorker>> | undefined;
+  let proxyServer: http.Server | undefined;
+  let tempDir: string | undefined;
+
+  afterEach(async () => {
+    if (proxyServer) {
+      await new Promise<void>((yes) => proxyServer!.close(() => yes()));
+      proxyServer = undefined;
+    }
+    await active?.mf.dispose();
+    active = undefined;
+    if (tempDir) {
+      rmSync(tempDir, { recursive: true, force: true });
+      tempDir = undefined;
+    }
+  });
+
+  async function startBridgedWorker() {
+    active = await startWorker();
+    const bridge = await startFixtureServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(Buffer.from(c));
+      const body = chunks.length > 0 ? Buffer.concat(chunks) : undefined;
+      const headers: Record<string, string> = {};
+      for (const [k, v] of Object.entries(req.headers)) {
+        if (typeof v === "string") headers[k] = v;
+      }
+      const targetUrl = `${bridge.origin}${req.url ?? "/"}`;
+      headers.Host = new URL(bridge.origin).host;
+      const response = await active!.mf.dispatchFetch(targetUrl, {
+        method: req.method,
+        headers,
+        body: req.method === "GET" || req.method === "HEAD" ? undefined : body,
+      });
+      res.statusCode = response.status;
+      response.headers.forEach((value, key) => {
+        res.setHeader(key, value);
+      });
+      res.end(Buffer.from(await response.arrayBuffer()));
+    });
+    proxyServer = bridge.server;
+    await active.mf.dispatchFetch(`${bridge.origin}/__test/config`, {
+      method: "POST",
+      body: JSON.stringify({ APP_ORIGIN: bridge.origin }),
+    });
+    return bridge.origin;
+  }
+
+  it("CLI supports burn-after-read + passphrase via env/stdin without burning on inspect or wrong passphrase", async () => {
+    const origin = await startBridgedWorker();
+    const secretText = "API_KEY=live-synthetic-test-value-12345";
+
+    const sendRes = await runCli(
+      [
+        "--origin",
+        origin,
+        "--allow-unverified-local",
+        "--burn",
+        "--ttl",
+        "1h",
+        "--passphrase-env",
+        "SEND_PASSPHRASE",
+        "--passphrase-iterations",
+        "100000",
+        "--json",
+      ],
+      {
+        stdin: secretText,
+        env: { SEND_PASSPHRASE: "separate-channel-code" },
+      },
+    );
+    expect(sendRes.code, sendRes.stderr).toBe(0);
+    const created = JSON.parse(sendRes.stdout) as { readUrl: string; manageUrl: string };
+    expect(created.readUrl).toContain(`${origin}/#r=`);
+
+    // 1. Inspect via stdin (does NOT burn!)
+    const inspectRes = await runCli(
+      ["inspect", "--url-stdin", "--allow-unverified-local", "--json"],
+      { stdin: `${created.readUrl}\n` },
+    );
+    expect(inspectRes.code, inspectRes.stderr).toBe(0);
+    const inspected = JSON.parse(inspectRes.stdout) as {
+      burnAfterRead: boolean;
+      hasPassphrase: boolean;
+    };
+    expect(inspected.burnAfterRead).toBe(true);
+    expect(inspected.hasPassphrase).toBe(true);
+
+    // 2. Wrong passphrase fails cleanly WITHOUT burning and WITHOUT leaking URL fragment
+    const badGet = await runCli(
+      [
+        "get",
+        "--url-env",
+        "SEND_URL",
+        "--passphrase-env",
+        "SEND_PASSPHRASE",
+        "--allow-unverified-local",
+      ],
+      { env: { SEND_URL: created.readUrl, SEND_PASSPHRASE: "wrong-code" } },
+    );
+    expect(badGet.code).not.toBe(0);
+    expect(badGet.stderr).not.toContain(created.readUrl.split("#r=")[1]!);
+
+    // 3. Correct passphrase succeeds and decrypts exact text
+    const goodGet = await runCli(
+      [
+        "get",
+        "--url-env",
+        "SEND_URL",
+        "--passphrase-env",
+        "SEND_PASSPHRASE",
+        "--allow-unverified-local",
+      ],
+      { env: { SEND_URL: created.readUrl, SEND_PASSPHRASE: "separate-channel-code" } },
+    );
+    expect(goodGet.code, goodGet.stderr).toBe(0);
+    expect(goodGet.stdout).toBe(secretText);
+
+    // 4. Second get fails (burned -> 404)
+    const secondGet = await runCli(
+      [
+        "get",
+        "--url-env",
+        "SEND_URL",
+        "--passphrase-env",
+        "SEND_PASSPHRASE",
+        "--allow-unverified-local",
+      ],
+      { env: { SEND_URL: created.readUrl, SEND_PASSPHRASE: "separate-channel-code" } },
+    );
+    expect(secondGet.code).not.toBe(0);
+  });
+
+  it("local stdio MCP prepares pending transfer, waits for passkey approval, inspects & receives safely with path sanitization", async () => {
+    const origin = await startBridgedWorker();
+    tempDir = mkdtempSync(join(tmpdir(), "send-mcp-test-"));
+    const srcFile = join(tempDir, "payload.bin");
+    const outDir = join(tempDir, "received");
+    const payload = Buffer.from("synthetic-binary-content-0123456789", "utf8");
+    writeFileSync(srcFile, payload);
+
+    // Register a passkey on the bridged worker first
+    const regOptRes = await fetch(`${origin}/api/passkeys/register/options`, {
+      method: "POST",
+      headers: { Origin: origin, "Content-Type": "application/json" },
+      body: JSON.stringify({ label: "MCP Owner Key" }),
+    });
+    const regOpt = (await regOptRes.json()) as {
+      challengeId: string;
+      options: { challenge: string; rp: { id: string } };
+    };
+    const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, [
+      "sign",
+      "verify",
+    ]);
+    const rawPub = new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey));
+    const coseKey = cborMap([
+      [cborUint(0, 1), cborUint(0, 2)],
+      [cborUint(0, 3), cborNegInt(-7)],
+      [cborNegInt(-1), cborUint(0, 1)],
+      [cborNegInt(-2), cborBytes(rawPub.slice(1, 33))],
+      [cborNegInt(-3), cborBytes(rawPub.slice(33, 65))],
+    ]);
+    const credId = crypto.getRandomValues(new Uint8Array(32));
+    const credIdB64 = encodeBase64Url(credId);
+    const rpId = new URL(origin).hostname;
+    const rpIdHash = new Uint8Array(
+      await crypto.subtle.digest("SHA-256", new TextEncoder().encode(rpId)),
+    );
+    const authData = concatBytes(
+      rpIdHash,
+      new Uint8Array([0x45]),
+      new Uint8Array(4),
+      new Uint8Array(16),
+      new Uint8Array([0, 32]),
+      credId,
+      coseKey,
+    );
+    const attObj = cborMap([
+      [cborText("fmt"), cborText("none")],
+      [cborText("attStmt"), cborMap([])],
+      [cborText("authData"), cborBytes(authData)],
+    ]);
+    const regClientData = new TextEncoder().encode(
+      JSON.stringify({
+        type: "webauthn.create",
+        challenge: regOpt.options.challenge,
+        origin,
+        crossOrigin: false,
+      }),
+    );
+    const regVerifyRes = await fetch(`${origin}/api/passkeys/register/verify`, {
+      method: "POST",
+      headers: { Origin: origin, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        challengeId: regOpt.challengeId,
+        response: {
+          id: credIdB64,
+          rawId: credIdB64,
+          type: "public-key",
+          response: {
+            clientDataJSON: encodeBase64Url(regClientData),
+            attestationObject: encodeBase64Url(attObj),
+          },
+        },
+      }),
+    });
+    expect(regVerifyRes.status).toBe(201);
+
+    // 1. Prepare send via stdio MCP (with dangerous traversal filename to test receive sanitization!)
+    const prepResponses = await callMcpStdio(
+      [
+        { jsonrpc: "2.0", id: 1, method: "initialize", params: {} },
+        { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
+        {
+          jsonrpc: "2.0",
+          id: 3,
+          method: "tools/call",
+          params: {
+            name: "prepare_send",
+            arguments: {
+              filePath: srcFile,
+              name: "../../evil.sh",
+              burnAfterRead: true,
+              ttlSeconds: 3600,
+              origin,
+            },
+          },
+        },
+      ],
+      { SEND_ALLOW_UNVERIFIED_LOCAL: "1" },
+    );
+    const toolList = (prepResponses[1]!.result as { tools: Array<{ name: string }> }).tools.map(
+      (t) => t.name,
+    );
+    expect(toolList).toEqual(
+      expect.arrayContaining([
+        "prepare_send",
+        "check_send_status",
+        "cancel_send",
+        "inspect_send",
+        "receive_send",
+        "verify_deployment",
+      ]),
+    );
+    const prepData = JSON.parse(
+      (prepResponses[2]!.result as { content: Array<{ text: string }> }).content[0]!.text,
+    ) as {
+      transferId: string;
+      state: string;
+      approvalUrl: string;
+      readUrl: string;
+      manageUrl: string;
+    };
+    expect(prepData.state).toBe("pending_approval");
+    expect(prepData.approvalUrl).toContain(`${origin}/#a=`);
+
+    // Extract approvalToken & approve with passkey
+    const approvalParts = prepData.approvalUrl.split("#a=")[1]!.split(".");
+    const approvalToken = approvalParts[1]!;
+    const apprOptRes = await fetch(
+      `${origin}/api/transfers/${prepData.transferId}/approval/options`,
+      {
+        method: "POST",
+        headers: {
+          Origin: origin,
+          Authorization: `Bearer ${approvalToken}`,
+          "Content-Type": "application/json",
+        },
+        body: "{}",
+      },
+    );
+    const apprOpt = (await apprOptRes.json()) as {
+      challengeId: string;
+      options: { challenge: string };
+    };
+    const assertAuthData = concatBytes(
+      rpIdHash,
+      new Uint8Array([0x05]),
+      new Uint8Array([0, 0, 0, 1]),
+    );
+    const assertClientData = new TextEncoder().encode(
+      JSON.stringify({
+        type: "webauthn.get",
+        challenge: apprOpt.options.challenge,
+        origin,
+        crossOrigin: false,
+      }),
+    );
+    const assertClientHash = new Uint8Array(
+      await crypto.subtle.digest("SHA-256", assertClientData),
+    );
+    const rawSig = new Uint8Array(
+      await crypto.subtle.sign(
+        { name: "ECDSA", hash: "SHA-256" },
+        pair.privateKey,
+        concatBytes(assertAuthData, assertClientHash),
+      ),
+    );
+    const apprVerifyRes = await fetch(
+      `${origin}/api/transfers/${prepData.transferId}/approval/verify`,
+      {
+        method: "POST",
+        headers: {
+          Origin: origin,
+          Authorization: `Bearer ${approvalToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          challengeId: apprOpt.challengeId,
+          response: {
+            id: credIdB64,
+            rawId: credIdB64,
+            type: "public-key",
+            response: {
+              authenticatorData: encodeBase64Url(assertAuthData),
+              clientDataJSON: encodeBase64Url(assertClientData),
+              signature: encodeBase64Url(rawToDerP256(rawSig)),
+            },
+          },
+        }),
+      },
+    );
+    expect(apprVerifyRes.status).toBe(200);
+
+    // 2. Inspect + Receive via stdio MCP
+    const recvResponses = await callMcpStdio(
+      [
+        {
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: "inspect_send", arguments: { readUrl: prepData.readUrl } },
+        },
+        {
+          jsonrpc: "2.0",
+          id: 2,
+          method: "tools/call",
+          params: {
+            name: "receive_send",
+            arguments: { readUrl: prepData.readUrl, outputDir: outDir },
+          },
+        },
+      ],
+      { SEND_ALLOW_UNVERIFIED_LOCAL: "1" },
+    );
+
+    const inspected = JSON.parse(
+      (recvResponses[0]!.result as { content: Array<{ text: string }> }).content[0]!.text,
+    ) as {
+      passkeySignature: { signed: boolean; verified: boolean; label: string };
+      safeName: string;
+      burnAfterRead: boolean;
+    };
+    expect(inspected.passkeySignature.signed).toBe(true);
+    expect(inspected.passkeySignature.verified).toBe(true);
+    expect(inspected.passkeySignature.label).toBe("MCP Owner Key");
+    expect(inspected.burnAfterRead).toBe(true);
+    expect(inspected.safeName).not.toContain("..");
+    expect(inspected.safeName).not.toContain("/");
+
+    const received = JSON.parse(
+      (recvResponses[1]!.result as { content: Array<{ text: string }> }).content[0]!.text,
+    ) as {
+      savedPath: string;
+      untrustedContent: boolean;
+      passkeySignature: { verified: boolean };
+    };
+    expect(received.untrustedContent).toBe(true);
+    expect(received.passkeySignature.verified).toBe(true);
+    expect(received.savedPath.startsWith(`${outDir}/`)).toBe(true);
+    expect(readFileSync(received.savedPath)).toEqual(payload);
+  });
+});

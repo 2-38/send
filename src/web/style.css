@@ -1567,3 +1567,172 @@ progress::-moz-progress-bar {
     transform: none;
   }
 }
+
+/* v2 保護オプション・合言葉・パスキー承認UI */
+.v2-options {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 14px;
+  padding: 14px 16px;
+  background-color: var(--surface-muted);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+.option-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  cursor: pointer;
+  line-height: 1.5;
+}
+.option-check input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  margin-top: 3px;
+  flex-shrink: 0;
+  accent-color: var(--accent-fill);
+}
+.option-check span {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.option-check strong {
+  font-size: 14px;
+  font-weight: 700;
+}
+.sub-field {
+  padding-left: 28px;
+}
+.sub-field input,
+.passphrase-box input {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  background-color: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  box-shadow: var(--inset-field);
+  font-size: 14px;
+}
+.passkey-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding-left: 28px;
+}
+#approval-controls .passkey-bar {
+  padding-left: 0;
+  margin-bottom: 12px;
+}
+#approval-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 16px;
+}
+.meta-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 12px 0 16px;
+}
+.meta-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  background-color: var(--accent-soft);
+  color: var(--accent-ink);
+  border: 1px solid var(--info-line);
+}
+.meta-pill.is-verified {
+  background-color: var(--success-bg);
+  color: var(--success-ink);
+  border-color: var(--success-line);
+}
+.signature-banner {
+  margin: 12px 0;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background-color: var(--surface-muted);
+}
+.signature-banner.is-verified {
+  background-color: var(--success-bg);
+  border-color: var(--success-line);
+  color: var(--success-ink);
+}
+.signature-banner.is-invalid {
+  background-color: var(--danger-bg);
+  border-color: var(--danger-line);
+  color: var(--danger);
+}
+.signature-title {
+  font-size: 14px;
+  font-weight: 700;
+}
+.mono-text {
+  font-family: var(--mono);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+.passphrase-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 14px 0;
+  padding: 14px 16px;
+  background-color: var(--surface-muted);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+.passphrase-box label {
+  font-size: 14px;
+  font-weight: 700;
+}
+.approval-preview {
+  margin-top: 10px;
+  padding: 12px 14px;
+  max-height: 240px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background-color: var(--surface-muted);
+  font-family: var(--mono);
+  font-size: 13px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.approval-issued {
+  margin-top: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+#approval-preview-wrap {
+  margin-top: 12px;
+}
+
+/* ヘッダー言語切替アクション */
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+@media (max-width: 420px) {
+  .header-inner {
+    padding: 0 14px;
+    gap: 8px;
+  }
+  .header-link {
+    padding: 6px 10px;
+    font-size: 12px;
+  }
+}
