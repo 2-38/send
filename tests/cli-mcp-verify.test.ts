@@ -370,6 +370,68 @@ describe("fail-closed deployment verification against GitHub trust anchor", () =
         html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><svg><title><textarea><!--</textarea><script src="/unverified.js"></script></title></svg></body></html>`,
         expected: /untrusted script src/i,
       },
+      {
+        label: "quoted attribute inside end tag must not hide following script via bogus textarea",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body></div x="><textarea>"><script src="/unverified.js"></script></body></html>`,
+        expected: /malformed end tag/i,
+      },
+      {
+        label: "quoted attribute inside textarea closing tag must fail closed",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><textarea></textarea a="><!--"><script src="/unverified.js"></script></body></html>`,
+        expected: /malformed closing tag/i,
+      },
+      {
+        label:
+          "noscript raw text in scripting-enabled browser must not let inner textarea hide following script",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><noscript><textarea></noscript><script src="/unverified.js"></script></body></html>`,
+        expected: /untrusted script src/i,
+      },
+      {
+        label:
+          "unsafe elements inside noscript must also be rejected for scripting-disabled browsers",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><noscript><iframe src="https://evil.example"></iframe></noscript></body></html>`,
+        expected: /iframe/i,
+      },
+      {
+        label: "unverified stylesheet inside noscript must be rejected",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><noscript><link rel="stylesheet" href="https://evil.example/x.css"></noscript></body></html>`,
+        expected: /untrusted link href/i,
+      },
+      {
+        label: "slash followed by whitespace on svg start tag is not self-closing",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><svg/ ><title><iframe src="https://evil.example"></iframe></title></svg></body></html>`,
+        expected: /iframe/i,
+      },
+      {
+        label: "MathML integration tag mi inside SVG must not switch to HTML namespace",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><svg><mi><title><iframe src="https://evil.example"></iframe></title></mi></svg></body></html>`,
+        expected: /iframe/i,
+      },
+      {
+        label: "MathML annotation-xml with duplicate encoding must follow first attribute",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><math><annotation-xml encoding="image/svg+xml" encoding="text/html"><title><p><iframe src="https://evil.example"></iframe></p></title></annotation-xml></math></body></html>`,
+        expected: /iframe/i,
+      },
+      {
+        label: "mismatched </svg> inside HTML element under foreignObject must not pop outer svg",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><svg><foreignObject><div></svg></div></foreignObject><title><iframe src="https://evil.example"></iframe></title></svg></body></html>`,
+        expected: /iframe/i,
+      },
+      {
+        label: "uppercase hex entity in javascript URI must be decoded and rejected",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><a href="java&#X73;cript:alert(1)">x</a></body></html>`,
+        expected: /javascript:/i,
+      },
+      {
+        label: "unterminated HTML comment must fail closed",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><!-- unterminated</body></html>`,
+        expected: /unterminated HTML comment/i,
+      },
+      {
+        label: "CDATA / unsupported declaration must fail closed",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><svg><![CDATA[>]]></svg></body></html>`,
+        expected: /unsupported HTML declaration/i,
+      },
     ];
 
     let activeHtml = Buffer.from("");
@@ -464,9 +526,9 @@ describe("fail-closed deployment verification against GitHub trust anchor", () =
       ).rejects.toThrow(tc.expected);
     }
 
-    // Benign prose and comments mentioning javascript: / <iframe> / onload= must NOT trigger false positives
+    // Benign prose, comments, noscript fallback, textarea, and inline SVG icons must NOT trigger false positives
     activeHtml = Buffer.from(
-      `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><!-- Avoid javascript: URLs and <iframe> or onload= handlers --><p>javascript: URL は使用しないでください。</p></body></html>`,
+      `<!doctype html><html><head><title>send.</title><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><!-- Avoid javascript: URLs and <iframe> or onload= handlers --><noscript><p class="notice">JavaScript is required.</p></noscript><svg viewBox="0 0 24 24"><path d="M0 0" /></svg><textarea id="text-input"></textarea><p>javascript: URL は使用しないでください。</p></body></html>`,
       "utf8",
     );
     activeManifest = {
