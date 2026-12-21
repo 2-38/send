@@ -271,6 +271,133 @@ describe("fail-closed deployment verification against GitHub trust anchor", () =
       verifyDeployment(site.origin, { githubApiBase: gh.origin, allowCustomAssetHosts: true }),
     ).rejects.toThrow(/GitHub|release|trust/i);
   });
+
+  it("rejects non-loopback plaintext HTTP origins, credentialed origins, and unsafe HTML constructs", async () => {
+    await expect(verifyDeployment("http://send.2-38.com")).rejects.toThrow(/https/i);
+    await expect(verifyDeployment("https://user:pass@send.2-38.com")).rejects.toThrow(
+      /credentials/i,
+    );
+
+    const commit = "b".repeat(40);
+    const jsBytes = Buffer.from("console.log('clean');\n", "utf8");
+    const cssBytes = Buffer.from("body{color:#111}\n", "utf8");
+    const skillBytes = Buffer.from("# send skill\n", "utf8");
+
+    const badHtmlCases = [
+      {
+        label: "multi-token alternate stylesheet",
+        html: `<!doctype html><html><head><link rel="alternate stylesheet" href="https://evil.example/x.css"><script type="module" src="/assets/app.js"></script></head><body>ok</body></html>`,
+        expected: /untrusted link href/i,
+      },
+      {
+        label: "inline event handler",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body onload="alert(1)">ok</body></html>`,
+        expected: /inline event handler/i,
+      },
+      {
+        label: "iframe injection",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><iframe src="https://evil.example"></iframe></body></html>`,
+        expected: /iframe/i,
+      },
+      {
+        label: "javascript URI",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><a href="javascript:alert(1)">x</a></body></html>`,
+        expected: /javascript:/i,
+      },
+    ];
+
+    let activeHtml = Buffer.from("");
+    let activeManifest = {
+      schema: 1,
+      repository: "kandotrun/send",
+      commit,
+      builtAt: "2026-12-21T00:00:00.000Z",
+      files: {} as Record<string, string>,
+    };
+
+    const gh = await startFixtureServer((req, res) => {
+      if (req.url === `/repos/kandotrun/send/releases/tags/build-${commit.slice(0, 12)}`) {
+        res.setHeader("Content-Type", "application/json");
+        res.end(
+          JSON.stringify({
+            tag_name: `build-${commit.slice(0, 12)}`,
+            draft: false,
+            target_commitish: commit,
+            assets: [
+              {
+                name: "build-manifest.json",
+                browser_download_url: `${gh.origin}/download/build-manifest.json`,
+              },
+            ],
+          }),
+        );
+        return;
+      }
+      if (req.url === "/download/build-manifest.json") {
+        res.setHeader("Content-Type", "application/json");
+        res.end(JSON.stringify(activeManifest));
+        return;
+      }
+      res.statusCode = 404;
+      res.end("not found");
+    });
+    servers.push(gh.server);
+
+    const site = await startFixtureServer((req, res) => {
+      res.setHeader(
+        "Content-Security-Policy",
+        "default-src 'none'; script-src 'self'; style-src 'self'; require-trusted-types-for 'script'",
+      );
+      if (req.url === "/.well-known/build-manifest.json") {
+        res.setHeader("Content-Type", "application/json");
+        res.end(JSON.stringify(activeManifest));
+        return;
+      }
+      if (req.url === "/") {
+        res.setHeader("Content-Type", "text/html");
+        res.end(activeHtml);
+        return;
+      }
+      if (req.url === "/assets/app.js") {
+        res.setHeader("Content-Type", "text/javascript");
+        res.end(jsBytes);
+        return;
+      }
+      if (req.url === "/assets/app.css") {
+        res.setHeader("Content-Type", "text/css");
+        res.end(cssBytes);
+        return;
+      }
+      if (req.url === "/SKILL.md") {
+        res.setHeader("Content-Type", "text/markdown");
+        res.end(skillBytes);
+        return;
+      }
+      res.statusCode = 404;
+      res.end("not found");
+    });
+    servers.push(site.server);
+
+    for (const tc of badHtmlCases) {
+      activeHtml = Buffer.from(tc.html, "utf8");
+      activeManifest = {
+        schema: 1,
+        repository: "kandotrun/send",
+        commit,
+        builtAt: "2026-12-21T00:00:00.000Z",
+        files: {
+          "/": sha256Hex(activeHtml),
+          "/assets/app.css": sha256Hex(cssBytes),
+          "/assets/app.js": sha256Hex(jsBytes),
+          "/SKILL.md": sha256Hex(skillBytes),
+        },
+      };
+      await expect(
+        verifyDeployment(site.origin, { githubApiBase: gh.origin, allowCustomAssetHosts: true }),
+        tc.label,
+      ).rejects.toThrow(tc.expected);
+    }
+  });
 });
 
 describe("zero-dependency CLI and local stdio MCP against real Worker D1/R2", () => {

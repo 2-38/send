@@ -73,9 +73,22 @@ function validateManifestShape(manifest, repository, label) {
 }
 
 function auditHtmlAssets(htmlText, allowedFiles) {
-  // Reject any inline <script> body, any external script URL, or any script/stylesheet not in the manifest.
+  // Reject dangerous HTML constructs, inline <script> bodies, external script URLs,
+  // or any script/stylesheet/modulepreload link not present in the verified manifest.
+  if (/<iframe\b/i.test(htmlText)) {
+    throw new Error("HTML audit failed: unexpected <iframe> detected");
+  }
+  if (/\bjavascript:/i.test(htmlText)) {
+    throw new Error("HTML audit failed: javascript: URI detected");
+  }
+  if (/\son[a-z]+\s*=/i.test(htmlText)) {
+    throw new Error("HTML audit failed: inline event handler detected");
+  }
+
   const scriptTagRegex = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
+  let scriptCount = 0;
   for (const match of htmlText.matchAll(scriptTagRegex)) {
+    scriptCount++;
     const attrs = match[1] ?? "";
     const inner = (match[2] ?? "").trim();
     if (inner.length > 0) {
@@ -87,13 +100,19 @@ function auditHtmlAssets(htmlText, allowedFiles) {
       throw new Error(`HTML audit failed: untrusted script src (${src || "missing"})`);
     }
   }
+  if (scriptCount === 0) {
+    throw new Error("HTML audit failed: expected application <script> tag not found");
+  }
 
   const linkTagRegex = /<link\b([^>]*)>/gi;
   for (const match of htmlText.matchAll(linkTagRegex)) {
     const attrs = match[1] ?? "";
     const relMatch = /\brel\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i.exec(attrs);
-    const rel = (relMatch?.[1] ?? relMatch?.[2] ?? relMatch?.[3] ?? "").toLowerCase();
-    if (rel === "stylesheet" || rel === "modulepreload") {
+    const relTokens = (relMatch?.[1] ?? relMatch?.[2] ?? relMatch?.[3] ?? "")
+      .toLowerCase()
+      .split(/\s+/)
+      .filter(Boolean);
+    if (relTokens.includes("stylesheet") || relTokens.includes("modulepreload")) {
       const hrefMatch = /\bhref\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i.exec(attrs);
       const href = hrefMatch?.[1] ?? hrefMatch?.[2] ?? hrefMatch?.[3] ?? "";
       if (!href.startsWith("/") || href.startsWith("//") || !Object.hasOwn(allowedFiles, href)) {
@@ -199,6 +218,12 @@ async function fetchGithubTrustManifest(commit, options) {
 export async function verifyDeployment(origin, options = {}) {
   const repository = options.repository ?? DEFAULT_REPOSITORY;
   const parsedOrigin = new URL(origin);
+  if (parsedOrigin.username || parsedOrigin.password) {
+    throw new Error("Origin must not include embedded credentials. Failing closed.");
+  }
+  if (parsedOrigin.protocol !== "https:" && !isLoopbackOrigin(origin)) {
+    throw new Error("Remote origins must use https://. Failing closed.");
+  }
   const canonicalOrigin = parsedOrigin.origin;
 
   // 1. Fetch live /.well-known/build-manifest.json
