@@ -271,6 +271,386 @@ describe("fail-closed deployment verification against GitHub trust anchor", () =
       verifyDeployment(site.origin, { githubApiBase: gh.origin, allowCustomAssetHosts: true }),
     ).rejects.toThrow(/GitHub|release|trust/i);
   });
+
+  it("rejects non-loopback plaintext HTTP origins, credentialed origins, and unsafe HTML constructs", async () => {
+    await expect(verifyDeployment("http://send.2-38.com")).rejects.toThrow(/https/i);
+    await expect(verifyDeployment("https://user:pass@send.2-38.com")).rejects.toThrow(
+      /credentials/i,
+    );
+
+    const commit = "b".repeat(40);
+    const jsBytes = Buffer.from("console.log('clean');\n", "utf8");
+    const cssBytes = Buffer.from("body{color:#111}\n", "utf8");
+    const skillBytes = Buffer.from("# send skill\n", "utf8");
+
+    const badHtmlCases = [
+      {
+        label: "multi-token alternate stylesheet",
+        html: `<!doctype html><html><head><link rel="alternate stylesheet" href="https://evil.example/x.css"><script type="module" src="/assets/app.js"></script></head><body>ok</body></html>`,
+        expected: /untrusted link href/i,
+      },
+      {
+        label: "data-rel before real stylesheet rel",
+        html: `<!doctype html><html><head><link data-rel="icon" rel="stylesheet" href="https://evil.example/x.css"><script type="module" src="/assets/app.js"></script></head><body>ok</body></html>`,
+        expected: /untrusted link href/i,
+      },
+      {
+        label: "entity-encoded stylesheet rel",
+        html: `<!doctype html><html><head><link rel="style&#115;heet" href="https://evil.example/x.css"><script type="module" src="/assets/app.js"></script></head><body>ok</body></html>`,
+        expected: /untrusted link href/i,
+      },
+      {
+        label: "inline event handler",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body onload="alert(1)">ok</body></html>`,
+        expected: /inline event handler/i,
+      },
+      {
+        label: "slash-delimited inline event handler",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><svg/onload=alert(1)></body></html>`,
+        expected: /inline event handler/i,
+      },
+      {
+        label: "quote-adjacent inline event handler",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><img src="/assets/app.css"onerror=alert(1)></body></html>`,
+        expected: /inline event handler/i,
+      },
+      {
+        label: "standalone equals sign before inline event handler",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><img = onerror="alert(1)" src="/assets/app.css"></body></html>`,
+        expected: /malformed attribute|inline event handler/i,
+      },
+      {
+        label: "iframe injection",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><iframe src="https://evil.example"></iframe></body></html>`,
+        expected: /iframe/i,
+      },
+      {
+        label: "javascript URI",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><a href="javascript:alert(1)">x</a></body></html>`,
+        expected: /javascript:/i,
+      },
+      {
+        label: "entity-encoded javascript URI",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><a href="java&#x73;cript&colon;alert(1)">x</a></body></html>`,
+        expected: /javascript:/i,
+      },
+      {
+        label: "commented-out only script tag",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><!-- <script type="module" src="/assets/app.js"></script> --></head><body>ok</body></html>`,
+        expected: /script.*not found/i,
+      },
+      {
+        label: "iframe after Unicode U+0130 character",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><p>İ</p><iframe src="https://evil.example"></iframe></body></html>`,
+        expected: /iframe/i,
+      },
+      {
+        label: "iframe inside SVG title HTML integration point",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><svg><title><iframe src="https://evil.example"></iframe></title></svg></body></html>`,
+        expected: /iframe/i,
+      },
+      {
+        label: "script inside foreign SVG element",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><svg><script href="https://evil.example/x.js"/></svg></body></html>`,
+        expected: /foreign content/i,
+      },
+      {
+        label: "unknown uppercase named entity in script src must not normalize",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets&SOL;app.js"></script></head><body>ok</body></html>`,
+        expected: /untrusted script src/i,
+      },
+      {
+        label: "unterminated comment sequence inside textarea must not hide following script",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><textarea><!--</textarea><script src="/unverified.js"></script></body></html>`,
+        expected: /untrusted script src/i,
+      },
+      {
+        label:
+          "unterminated comment sequence inside SVG title textarea must not hide following script",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><svg><title><textarea><!--</textarea><script src="/unverified.js"></script></title></svg></body></html>`,
+        expected: /untrusted script src/i,
+      },
+      {
+        label: "quoted attribute inside end tag must not hide following script via bogus textarea",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body></div x="><textarea>"><script src="/unverified.js"></script></body></html>`,
+        expected: /malformed end tag/i,
+      },
+      {
+        label: "quoted attribute inside textarea closing tag must fail closed",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><textarea></textarea a="><!--"><script src="/unverified.js"></script></body></html>`,
+        expected: /malformed closing tag/i,
+      },
+      {
+        label:
+          "noscript raw text in scripting-enabled browser must not let inner textarea hide following script",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><noscript><textarea></noscript><script src="/unverified.js"></script></body></html>`,
+        expected: /untrusted script src/i,
+      },
+      {
+        label:
+          "unsafe elements inside noscript must also be rejected for scripting-disabled browsers",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><noscript><iframe src="https://evil.example"></iframe></noscript></body></html>`,
+        expected: /iframe/i,
+      },
+      {
+        label: "unverified stylesheet inside noscript must be rejected",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><noscript><link rel="stylesheet" href="https://evil.example/x.css"></noscript></body></html>`,
+        expected: /untrusted link href/i,
+      },
+      {
+        label: "slash followed by whitespace on svg start tag is not self-closing",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><svg/ ><title><iframe src="https://evil.example"></iframe></title></svg></body></html>`,
+        expected: /iframe/i,
+      },
+      {
+        label: "MathML integration tag mi inside SVG must not switch to HTML namespace",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><svg><mi><title><iframe src="https://evil.example"></iframe></title></mi></svg></body></html>`,
+        expected: /iframe/i,
+      },
+      {
+        label: "MathML annotation-xml with duplicate encoding must follow first attribute",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><math><annotation-xml encoding="image/svg+xml" encoding="text/html"><title><p><iframe src="https://evil.example"></iframe></p></title></annotation-xml></math></body></html>`,
+        expected: /iframe/i,
+      },
+      {
+        label: "mismatched </svg> inside HTML element under foreignObject must not pop outer svg",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><svg><foreignObject><div></svg></div></foreignObject><title><iframe src="https://evil.example"></iframe></title></svg></body></html>`,
+        expected: /iframe/i,
+      },
+      {
+        label: "ordinary SVG ancestor g closing an open SVG title must restore SVG context",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><svg><g><title></g><title><script src="https://evil.example/x.js"></script></title></svg></body></html>`,
+        expected: /untrusted script src/i,
+      },
+      {
+        label:
+          "implied HTML p closure inside SVG foreignObject must not hide following SVG title iframe",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><svg><foreignObject><p><div></div></foreignObject><title><iframe src="https://evil.example"></iframe></title></svg></body></html>`,
+        expected: /iframe/i,
+      },
+      {
+        label:
+          "unsupported foreign integration points and MathML fail closed even without obvious inner tags",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><svg><foreignObject><p>hi</p></foreignObject></svg></body></html>`,
+        expected: /unsupported SVG HTML integration point/i,
+      },
+      {
+        label: "MathML foreign content fails closed",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><math><mi>x</mi></math></body></html>`,
+        expected: /unsupported foreign element <math>/i,
+      },
+      {
+        label: "unclosed SVG element fails closed",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><svg><path d="M0 0" /></body></html>`,
+        expected: /unmatched closing tag|unclosed foreign element/i,
+      },
+      {
+        label: "frameset insertion mode ignoring title must fail closed",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><frameset><title><frame src="https://evil.example" onload="alert(1)"></title></frameset></html>`,
+        expected: /unsupported <frameset>/i,
+      },
+      {
+        label: "select insertion mode ignoring title must fail closed",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><select><title><script src="/unverified.js"></script></title></select></body></html>`,
+        expected: /unsupported <title> inside <select>/i,
+      },
+      {
+        label: "self-closing slash on select still enters select insertion mode and fails closed",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><select/><title><script src="/unverified.js"></script></title></select></body></html>`,
+        expected: /unsupported <title> inside <select>/i,
+      },
+      {
+        label: "SVG SMIL set/animate javascript URI must fail closed",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><svg><a id="x"><text>click</text></a><set href="#x" attributeName="href" to="javascript:alert(1)"/></svg></body></html>`,
+        expected: /javascript:|unsupported SVG/i,
+      },
+      {
+        label: "SVG animate values list with javascript URI must fail closed",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><svg><animate attributeName="href" values="#ok;javascript:alert(1)"/></svg></body></html>`,
+        expected: /javascript:|unsupported SVG/i,
+      },
+      {
+        label:
+          "meta refresh with leading whitespace before delay and javascript URI must fail closed",
+        html: `<!doctype html><html><head><meta http-equiv="refresh" content=" 0;url=javascript:alert(1)"><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body>ok</body></html>`,
+        expected: /javascript: URI detected in meta refresh/i,
+      },
+      {
+        label: "uppercase hex entity in javascript URI must be decoded and rejected",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><a href="java&#X73;cript:alert(1)">x</a></body></html>`,
+        expected: /javascript:/i,
+      },
+      {
+        label: "unterminated HTML comment must fail closed",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><!-- unterminated</body></html>`,
+        expected: /unterminated HTML comment/i,
+      },
+      {
+        label: "CDATA / unsupported declaration must fail closed",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><svg><![CDATA[>]]></svg></body></html>`,
+        expected: /unsupported HTML declaration/i,
+      },
+    ];
+
+    let activeHtml = Buffer.from("");
+    let activeManifest = {
+      schema: 1,
+      repository: "kandotrun/send",
+      commit,
+      builtAt: "2026-12-21T00:00:00.000Z",
+      files: {} as Record<string, string>,
+    };
+
+    const gh = await startFixtureServer((req, res) => {
+      if (req.url === `/repos/kandotrun/send/releases/tags/build-${commit.slice(0, 12)}`) {
+        res.setHeader("Content-Type", "application/json");
+        res.end(
+          JSON.stringify({
+            tag_name: `build-${commit.slice(0, 12)}`,
+            draft: false,
+            target_commitish: commit,
+            assets: [
+              {
+                name: "build-manifest.json",
+                browser_download_url: `${gh.origin}/download/build-manifest.json`,
+              },
+            ],
+          }),
+        );
+        return;
+      }
+      if (req.url === "/download/build-manifest.json") {
+        res.setHeader("Content-Type", "application/json");
+        res.end(JSON.stringify(activeManifest));
+        return;
+      }
+      res.statusCode = 404;
+      res.end("not found");
+    });
+    servers.push(gh.server);
+
+    const site = await startFixtureServer((req, res) => {
+      res.setHeader(
+        "Content-Security-Policy",
+        "default-src 'none'; script-src 'self'; style-src 'self'; require-trusted-types-for 'script'",
+      );
+      if (req.url === "/.well-known/build-manifest.json") {
+        res.setHeader("Content-Type", "application/json");
+        res.end(JSON.stringify(activeManifest));
+        return;
+      }
+      if (req.url === "/") {
+        res.setHeader("Content-Type", "text/html");
+        res.end(activeHtml);
+        return;
+      }
+      if (req.url === "/assets/app.js") {
+        res.setHeader("Content-Type", "text/javascript");
+        res.end(jsBytes);
+        return;
+      }
+      if (req.url === "/assets/app.css") {
+        res.setHeader("Content-Type", "text/css");
+        res.end(cssBytes);
+        return;
+      }
+      if (req.url === "/SKILL.md") {
+        res.setHeader("Content-Type", "text/markdown");
+        res.end(skillBytes);
+        return;
+      }
+      res.statusCode = 404;
+      res.end("not found");
+    });
+    servers.push(site.server);
+
+    for (const tc of badHtmlCases) {
+      activeHtml = Buffer.from(tc.html, "utf8");
+      activeManifest = {
+        schema: 1,
+        repository: "kandotrun/send",
+        commit,
+        builtAt: "2026-12-21T00:00:00.000Z",
+        files: {
+          "/": sha256Hex(activeHtml),
+          "/assets/app.css": sha256Hex(cssBytes),
+          "/assets/app.js": sha256Hex(jsBytes),
+          "/SKILL.md": sha256Hex(skillBytes),
+        },
+      };
+      await expect(
+        verifyDeployment(site.origin, { githubApiBase: gh.origin, allowCustomAssetHosts: true }),
+        tc.label,
+      ).rejects.toThrow(tc.expected);
+    }
+
+    // Benign prose, comments, noscript fallback, textarea, and inline SVG icons must NOT trigger false positives
+    activeHtml = Buffer.from(
+      `<!doctype html><html><head><title>send.</title><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><!-- Avoid javascript: URLs and <iframe> or onload= handlers --><noscript><p class="notice">JavaScript is required.</p></noscript><svg viewBox="0 0 24 24"><path d="M0 0" /></svg><textarea id="text-input"></textarea><p>javascript: URL は使用しないでください。</p></body></html>`,
+      "utf8",
+    );
+    activeManifest = {
+      schema: 1,
+      repository: "kandotrun/send",
+      commit,
+      builtAt: "2026-12-21T00:00:00.000Z",
+      files: {
+        "/": sha256Hex(activeHtml),
+        "/assets/app.css": sha256Hex(cssBytes),
+        "/assets/app.js": sha256Hex(jsBytes),
+        "/SKILL.md": sha256Hex(skillBytes),
+      },
+    };
+    const benignOk = await verifyDeployment(site.origin, {
+      githubApiBase: gh.origin,
+      allowCustomAssetHosts: true,
+    });
+    expect(benignOk.verified).toBe(true);
+
+    // Non-loopback plaintext HTTP GitHub API base must fail closed before sending any token
+    await expect(
+      verifyDeployment(site.origin, {
+        githubApiBase: "http://api.github.com",
+        allowCustomAssetHosts: true,
+      }),
+    ).rejects.toThrow(/https/i);
+
+    // Redirecting GitHub asset download to a plaintext HTTP or untrusted host must fail closed before following the hop
+    const redirectGh = await startFixtureServer((req, res) => {
+      if (req.url === `/repos/kandotrun/send/releases/tags/build-${commit.slice(0, 12)}`) {
+        res.setHeader("Content-Type", "application/json");
+        res.end(
+          JSON.stringify({
+            tag_name: `build-${commit.slice(0, 12)}`,
+            draft: false,
+            target_commitish: commit,
+            assets: [
+              {
+                name: "build-manifest.json",
+                browser_download_url: `${redirectGh.origin}/download/hop`,
+              },
+            ],
+          }),
+        );
+        return;
+      }
+      if (req.url === "/download/hop") {
+        res.statusCode = 302;
+        res.setHeader("Location", "http://github.com/downgrade/build-manifest.json");
+        res.end();
+        return;
+      }
+      res.statusCode = 404;
+      res.end("not found");
+    });
+    servers.push(redirectGh.server);
+    await expect(
+      verifyDeployment(site.origin, {
+        githubApiBase: redirectGh.origin,
+        allowCustomAssetHosts: true,
+      }),
+    ).rejects.toThrow(/untrusted redirected GitHub asset host/i);
+  });
 });
 
 describe("zero-dependency CLI and local stdio MCP against real Worker D1/R2", () => {
