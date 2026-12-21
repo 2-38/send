@@ -349,6 +349,11 @@ describe("fail-closed deployment verification against GitHub trust anchor", () =
         html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><svg><script href="https://evil.example/x.js"/></svg></body></html>`,
         expected: /foreign content/i,
       },
+      {
+        label: "unknown uppercase named entity in script src must not normalize",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets&SOL;app.js"></script></head><body>ok</body></html>`,
+        expected: /untrusted script src/i,
+      },
     ];
 
     let activeHtml = Buffer.from("");

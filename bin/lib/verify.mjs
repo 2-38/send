@@ -74,13 +74,17 @@ function validateManifestShape(manifest, repository, label) {
 
 const NAMED_HTML_ENTITIES = new Map([
   ["amp", "&"],
+  ["AMP", "&"],
   ["lt", "<"],
+  ["LT", "<"],
   ["gt", ">"],
+  ["GT", ">"],
   ["quot", '"'],
+  ["QUOT", '"'],
   ["apos", "'"],
   ["colon", ":"],
-  ["tab", "\t"],
-  ["newline", "\n"],
+  ["Tab", "\t"],
+  ["NewLine", "\n"],
   ["sol", "/"],
   ["bsol", "\\"],
   ["nbsp", "\u00a0"],
@@ -142,7 +146,7 @@ function decodeHtmlEntities(input) {
         return String.fromCodePoint(cp);
       }
       if (named !== undefined) {
-        return NAMED_HTML_ENTITIES.get(named.toLowerCase()) ?? match;
+        return NAMED_HTML_ENTITIES.get(named) ?? match;
       }
       return match;
     },
