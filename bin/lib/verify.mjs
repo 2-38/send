@@ -87,8 +87,6 @@ const NAMED_HTML_ENTITIES = new Map([
   ["semi", ";"],
 ]);
 
-const RAW_TEXT_TAGS = new Set(["script", "style", "textarea", "title", "xmp"]);
-
 const URI_ATTR_NAMES = new Set([
   "href",
   "src",
@@ -106,6 +104,29 @@ const URI_ATTR_NAMES = new Set([
 
 function isAsciiWhitespace(ch) {
   return ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f";
+}
+
+function toAsciiLower(str) {
+  let out = "";
+  for (let i = 0; i < str.length; i++) {
+    const code = str.charCodeAt(i);
+    out += code >= 0x41 && code <= 0x5a ? String.fromCharCode(code + 32) : str[i];
+  }
+  return out;
+}
+
+function findAsciiCaseInsensitive(haystack, needleLower, fromIndex) {
+  const hLen = haystack.length;
+  const nLen = needleLower.length;
+  outer: for (let i = fromIndex; i <= hLen - nLen; i++) {
+    for (let j = 0; j < nLen; j++) {
+      let c = haystack.charCodeAt(i + j);
+      if (c >= 0x41 && c <= 0x5a) c += 32;
+      if (c !== needleLower.charCodeAt(j)) continue outer;
+    }
+    return i;
+  }
+  return -1;
 }
 
 function decodeHtmlEntities(input) {
@@ -142,8 +163,9 @@ function isJavaScriptUri(value) {
 function scanHtmlElements(html) {
   const elements = [];
   const len = html.length;
-  const lowerHtml = html.toLowerCase();
   let i = 0;
+  let foreignDepth = 0;
+  let rcdataDepth = 0;
 
   while (i < len) {
     const lt = html.indexOf("<", i);
@@ -171,7 +193,29 @@ function scanHtmlElements(html) {
     }
 
     const next = html[i + 1] ?? "";
-    if (next === "!" || next === "?" || next === "/") {
+    if (next === "/") {
+      let endNameEnd = i + 2;
+      while (endNameEnd < len) {
+        const ch = html[endNameEnd];
+        if (isAsciiWhitespace(ch) || ch === "/" || ch === ">") break;
+        endNameEnd++;
+      }
+      const endTagName = toAsciiLower(html.slice(i + 2, endNameEnd));
+      if (endTagName === "svg" || endTagName === "math") {
+        if (foreignDepth > 0) foreignDepth--;
+      } else if (
+        foreignDepth === 0 &&
+        (endTagName === "textarea" || endTagName === "title" || endTagName === "xmp")
+      ) {
+        if (rcdataDepth > 0) rcdataDepth--;
+      }
+      const gt = html.indexOf(">", endNameEnd);
+      if (gt === -1) break;
+      i = gt + 1;
+      continue;
+    }
+
+    if (next === "!" || next === "?") {
       const gt = html.indexOf(">", i + 2);
       if (gt === -1) break;
       i = gt + 1;
@@ -189,13 +233,15 @@ function scanHtmlElements(html) {
       if (isAsciiWhitespace(ch) || ch === "/" || ch === ">") break;
       nameEnd++;
     }
-    const tagName = lowerHtml.slice(i + 1, nameEnd);
+    const tagName = toAsciiLower(html.slice(i + 1, nameEnd));
     i = nameEnd;
 
     const attrs = [];
     let closedTag = false;
+    let lastWasSlash = false;
     while (i < len) {
       while (i < len && (isAsciiWhitespace(html[i]) || html[i] === "/")) {
+        if (html[i] === "/") lastWasSlash = true;
         i++;
       }
       if (i >= len) break;
@@ -204,6 +250,7 @@ function scanHtmlElements(html) {
         i++;
         break;
       }
+      lastWasSlash = false;
 
       const attrStart = i;
       while (i < len) {
@@ -211,7 +258,7 @@ function scanHtmlElements(html) {
         if (isAsciiWhitespace(ch) || ch === "/" || ch === "=" || ch === ">") break;
         i++;
       }
-      const attrName = lowerHtml.slice(attrStart, i);
+      const attrName = toAsciiLower(html.slice(attrStart, i));
       while (i < len && isAsciiWhitespace(html[i])) i++;
 
       let rawValue = "";
@@ -242,18 +289,21 @@ function scanHtmlElements(html) {
       }
     }
 
+    const selfClosing = closedTag && lastWasSlash;
+    const inForeign = foreignDepth > 0;
+    const inRcdata = rcdataDepth > 0;
+
     let rawText = "";
     let unclosed = !closedTag;
-    if (closedTag && RAW_TEXT_TAGS.has(tagName)) {
+    if (closedTag && tagName === "script" && !inForeign) {
       const bodyStart = i;
-      const closeNeedle = `</${tagName}`;
       let searchFrom = bodyStart;
       let closeIdx = -1;
       let closeTagEnd = -1;
       while (searchFrom < len) {
-        const found = lowerHtml.indexOf(closeNeedle, searchFrom);
+        const found = findAsciiCaseInsensitive(html, "</script", searchFrom);
         if (found === -1) break;
-        const afterName = found + closeNeedle.length;
+        const afterName = found + 8;
         const boundary = html[afterName] ?? "";
         if (
           afterName === len ||
@@ -276,9 +326,18 @@ function scanHtmlElements(html) {
         rawText = html.slice(bodyStart, closeIdx);
         i = closeTagEnd;
       }
+    } else if (closedTag && !selfClosing) {
+      if (tagName === "svg" || tagName === "math") {
+        foreignDepth++;
+      } else if (
+        foreignDepth === 0 &&
+        (tagName === "textarea" || tagName === "title" || tagName === "xmp")
+      ) {
+        rcdataDepth++;
+      }
     }
 
-    elements.push({ tagName, attrs, rawText, unclosed });
+    elements.push({ tagName, attrs, rawText, unclosed, inForeign, inRcdata });
   }
 
   return elements;
@@ -324,12 +383,20 @@ function auditHtmlAssets(htmlText, allowedFiles) {
     }
 
     if (el.tagName === "script") {
-      scriptCount++;
+      if (el.inForeign) {
+        throw new Error("HTML audit failed: unexpected <script> inside foreign content");
+      }
+      if (!el.inRcdata) {
+        scriptCount++;
+      }
       if (el.unclosed) {
         throw new Error("HTML audit failed: unclosed <script> tag detected");
       }
       if (el.rawText.trim().length > 0) {
         throw new Error("HTML audit failed: unexpected inline <script> detected");
+      }
+      if (el.attrs.some((attr) => attr.name === "href" || attr.name === "xlink:href")) {
+        throw new Error("HTML audit failed: unexpected href attribute on <script>");
       }
       const srcAttrs = el.attrs.filter((attr) => attr.name === "src");
       if (srcAttrs.length === 0) {
@@ -401,13 +468,24 @@ async function fetchGithubTrustManifest(commit, options) {
   }
 
   const githubApiBase = (options.githubApiBase ?? DEFAULT_GITHUB_API_BASE).replace(/\/$/, "");
+  const apiBaseUrl = new URL(githubApiBase);
+  if (apiBaseUrl.username || apiBaseUrl.password) {
+    throw new Error("GitHub API base URL must not include embedded credentials. Failing closed.");
+  }
+  if (apiBaseUrl.protocol !== "https:" && !isLoopbackOrigin(githubApiBase)) {
+    throw new Error(
+      `Remote GitHub API base must use https:// (got ${apiBaseUrl.protocol}). Failing closed.`,
+    );
+  }
   const shortSha = commit.slice(0, 12);
   const tag = `build-${shortSha}`;
   const releaseUrl = `${githubApiBase}/repos/${repository}/releases/tags/${tag}`;
   const ghHeaders = {
     Accept: "application/vnd.github+json",
     "User-Agent": "send-v2-verifier",
-    ...(process.env.GITHUB_TOKEN ? { Authorization: `Bearer ${process.env.GITHUB_TOKEN}` } : {}),
+    ...(process.env.GITHUB_TOKEN && apiBaseUrl.protocol === "https:"
+      ? { Authorization: `Bearer ${process.env.GITHUB_TOKEN}` }
+      : {}),
   };
 
   let releaseRes;
@@ -445,7 +523,10 @@ async function fetchGithubTrustManifest(commit, options) {
     throw new Error(`GitHub release ${tag} missing build-manifest.json asset. Failing closed.`);
   }
   const assetUrl = new URL(asset.browser_download_url);
-  if (!options.allowCustomAssetHosts && !ALLOWED_GITHUB_ASSET_HOSTS.has(assetUrl.hostname)) {
+  if (
+    !options.allowCustomAssetHosts &&
+    (assetUrl.protocol !== "https:" || !ALLOWED_GITHUB_ASSET_HOSTS.has(assetUrl.hostname))
+  ) {
     throw new Error(`Untrusted GitHub asset host: ${assetUrl.hostname}. Failing closed.`);
   }
 

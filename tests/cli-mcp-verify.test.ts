@@ -334,6 +334,21 @@ describe("fail-closed deployment verification against GitHub trust anchor", () =
         html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><!-- <script type="module" src="/assets/app.js"></script> --></head><body>ok</body></html>`,
         expected: /script.*not found/i,
       },
+      {
+        label: "iframe after Unicode U+0130 character",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><p>İ</p><iframe src="https://evil.example"></iframe></body></html>`,
+        expected: /iframe/i,
+      },
+      {
+        label: "iframe inside SVG title HTML integration point",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><svg><title><iframe src="https://evil.example"></iframe></title></svg></body></html>`,
+        expected: /iframe/i,
+      },
+      {
+        label: "script inside foreign SVG element",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><svg><script href="https://evil.example/x.js"/></svg></body></html>`,
+        expected: /foreign content/i,
+      },
     ];
 
     let activeHtml = Buffer.from("");
@@ -450,6 +465,14 @@ describe("fail-closed deployment verification against GitHub trust anchor", () =
       allowCustomAssetHosts: true,
     });
     expect(benignOk.verified).toBe(true);
+
+    // Non-loopback plaintext HTTP GitHub API base must fail closed before sending any token
+    await expect(
+      verifyDeployment(site.origin, {
+        githubApiBase: "http://api.github.com",
+        allowCustomAssetHosts: true,
+      }),
+    ).rejects.toThrow(/https/i);
   });
 });
 
