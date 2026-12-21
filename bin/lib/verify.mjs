@@ -72,53 +72,307 @@ function validateManifestShape(manifest, repository, label) {
   return manifest;
 }
 
-function auditHtmlAssets(htmlText, allowedFiles) {
-  // Reject dangerous HTML constructs, inline <script> bodies, external script URLs,
-  // or any script/stylesheet/modulepreload link not present in the verified manifest.
-  if (/<iframe\b/i.test(htmlText)) {
-    throw new Error("HTML audit failed: unexpected <iframe> detected");
-  }
-  if (/\bjavascript:/i.test(htmlText)) {
-    throw new Error("HTML audit failed: javascript: URI detected");
-  }
-  if (/\son[a-z]+\s*=/i.test(htmlText)) {
-    throw new Error("HTML audit failed: inline event handler detected");
-  }
+const NAMED_HTML_ENTITIES = new Map([
+  ["amp", "&"],
+  ["lt", "<"],
+  ["gt", ">"],
+  ["quot", '"'],
+  ["apos", "'"],
+  ["colon", ":"],
+  ["tab", "\t"],
+  ["newline", "\n"],
+  ["sol", "/"],
+  ["bsol", "\\"],
+  ["nbsp", "\u00a0"],
+  ["semi", ";"],
+]);
 
-  const scriptTagRegex = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
-  let scriptCount = 0;
-  for (const match of htmlText.matchAll(scriptTagRegex)) {
-    scriptCount++;
-    const attrs = match[1] ?? "";
-    const inner = (match[2] ?? "").trim();
-    if (inner.length > 0) {
-      throw new Error("HTML audit failed: unexpected inline <script> detected");
-    }
-    const srcMatch = /\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i.exec(attrs);
-    const src = srcMatch?.[1] ?? srcMatch?.[2] ?? srcMatch?.[3] ?? "";
-    if (!src.startsWith("/") || src.startsWith("//") || !Object.hasOwn(allowedFiles, src)) {
-      throw new Error(`HTML audit failed: untrusted script src (${src || "missing"})`);
-    }
-  }
-  if (scriptCount === 0) {
-    throw new Error("HTML audit failed: expected application <script> tag not found");
-  }
+const RAW_TEXT_TAGS = new Set(["script", "style", "textarea", "title", "xmp"]);
 
-  const linkTagRegex = /<link\b([^>]*)>/gi;
-  for (const match of htmlText.matchAll(linkTagRegex)) {
-    const attrs = match[1] ?? "";
-    const relMatch = /\brel\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i.exec(attrs);
-    const relTokens = (relMatch?.[1] ?? relMatch?.[2] ?? relMatch?.[3] ?? "")
-      .toLowerCase()
-      .split(/\s+/)
-      .filter(Boolean);
-    if (relTokens.includes("stylesheet") || relTokens.includes("modulepreload")) {
-      const hrefMatch = /\bhref\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i.exec(attrs);
-      const href = hrefMatch?.[1] ?? hrefMatch?.[2] ?? hrefMatch?.[3] ?? "";
-      if (!href.startsWith("/") || href.startsWith("//") || !Object.hasOwn(allowedFiles, href)) {
-        throw new Error(`HTML audit failed: untrusted link href (${href || "missing"})`);
+const URI_ATTR_NAMES = new Set([
+  "href",
+  "src",
+  "action",
+  "formaction",
+  "xlink:href",
+  "data",
+  "poster",
+  "cite",
+  "background",
+  "longdesc",
+  "ping",
+  "usemap",
+]);
+
+function isAsciiWhitespace(ch) {
+  return ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f";
+}
+
+function decodeHtmlEntities(input) {
+  if (!input.includes("&")) return input;
+  return input.replace(
+    /&(?:#x([0-9a-fA-F]+);?|#([0-9]+);?|([a-zA-Z]+);)/g,
+    (match, hex, dec, named) => {
+      if (hex !== undefined || dec !== undefined) {
+        const cp = Number.parseInt(hex ?? dec, hex !== undefined ? 16 : 10);
+        if (!Number.isFinite(cp) || cp <= 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
+          return "\uFFFD";
+        }
+        return String.fromCodePoint(cp);
+      }
+      if (named !== undefined) {
+        return NAMED_HTML_ENTITIES.get(named.toLowerCase()) ?? match;
+      }
+      return match;
+    },
+  );
+}
+
+function isJavaScriptUri(value) {
+  let normalized = "";
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code === 0x09 || code === 0x0a || code === 0x0d) continue;
+    if (normalized.length === 0 && code <= 0x20) continue;
+    normalized += value[i];
+  }
+  return normalized.slice(0, 11).toLowerCase() === "javascript:";
+}
+
+function scanHtmlElements(html) {
+  const elements = [];
+  const len = html.length;
+  const lowerHtml = html.toLowerCase();
+  let i = 0;
+
+  while (i < len) {
+    const lt = html.indexOf("<", i);
+    if (lt === -1) break;
+    i = lt;
+
+    if (html.startsWith("<!--", i)) {
+      if (html.startsWith("<!-->", i)) {
+        i += 5;
+        continue;
+      }
+      if (html.startsWith("<!--->", i)) {
+        i += 6;
+        continue;
+      }
+      const endStd = html.indexOf("-->", i + 4);
+      const endBang = html.indexOf("--!>", i + 4);
+      if (endStd === -1 && endBang === -1) break;
+      if (endStd !== -1 && (endBang === -1 || endStd < endBang)) {
+        i = endStd + 3;
+      } else {
+        i = endBang + 4;
+      }
+      continue;
+    }
+
+    const next = html[i + 1] ?? "";
+    if (next === "!" || next === "?" || next === "/") {
+      const gt = html.indexOf(">", i + 2);
+      if (gt === -1) break;
+      i = gt + 1;
+      continue;
+    }
+
+    if (!((next >= "a" && next <= "z") || (next >= "A" && next <= "Z"))) {
+      i += 1;
+      continue;
+    }
+
+    let nameEnd = i + 2;
+    while (nameEnd < len) {
+      const ch = html[nameEnd];
+      if (isAsciiWhitespace(ch) || ch === "/" || ch === ">") break;
+      nameEnd++;
+    }
+    const tagName = lowerHtml.slice(i + 1, nameEnd);
+    i = nameEnd;
+
+    const attrs = [];
+    let closedTag = false;
+    while (i < len) {
+      while (i < len && (isAsciiWhitespace(html[i]) || html[i] === "/")) {
+        i++;
+      }
+      if (i >= len) break;
+      if (html[i] === ">") {
+        closedTag = true;
+        i++;
+        break;
+      }
+
+      const attrStart = i;
+      while (i < len) {
+        const ch = html[i];
+        if (isAsciiWhitespace(ch) || ch === "/" || ch === "=" || ch === ">") break;
+        i++;
+      }
+      const attrName = lowerHtml.slice(attrStart, i);
+      while (i < len && isAsciiWhitespace(html[i])) i++;
+
+      let rawValue = "";
+      if (i < len && html[i] === "=") {
+        i++;
+        while (i < len && isAsciiWhitespace(html[i])) i++;
+        if (i < len && (html[i] === '"' || html[i] === "'")) {
+          const quote = html[i++];
+          const valStart = i;
+          const quoteEnd = html.indexOf(quote, valStart);
+          if (quoteEnd === -1) {
+            rawValue = html.slice(valStart);
+            i = len;
+          } else {
+            rawValue = html.slice(valStart, quoteEnd);
+            i = quoteEnd + 1;
+          }
+        } else {
+          const valStart = i;
+          while (i < len && !isAsciiWhitespace(html[i]) && html[i] !== ">") {
+            i++;
+          }
+          rawValue = html.slice(valStart, i);
+        }
+      }
+      if (attrName) {
+        attrs.push({ name: attrName, value: decodeHtmlEntities(rawValue) });
       }
     }
+
+    let rawText = "";
+    let unclosed = !closedTag;
+    if (closedTag && RAW_TEXT_TAGS.has(tagName)) {
+      const bodyStart = i;
+      const closeNeedle = `</${tagName}`;
+      let searchFrom = bodyStart;
+      let closeIdx = -1;
+      let closeTagEnd = -1;
+      while (searchFrom < len) {
+        const found = lowerHtml.indexOf(closeNeedle, searchFrom);
+        if (found === -1) break;
+        const afterName = found + closeNeedle.length;
+        const boundary = html[afterName] ?? "";
+        if (
+          afterName === len ||
+          isAsciiWhitespace(boundary) ||
+          boundary === "/" ||
+          boundary === ">"
+        ) {
+          closeIdx = found;
+          const gt = html.indexOf(">", afterName);
+          closeTagEnd = gt === -1 ? len : gt + 1;
+          break;
+        }
+        searchFrom = afterName;
+      }
+      if (closeIdx === -1) {
+        rawText = html.slice(bodyStart);
+        unclosed = true;
+        i = len;
+      } else {
+        rawText = html.slice(bodyStart, closeIdx);
+        i = closeTagEnd;
+      }
+    }
+
+    elements.push({ tagName, attrs, rawText, unclosed });
+  }
+
+  return elements;
+}
+
+function auditHtmlAssets(htmlText, allowedFiles) {
+  // Parse actual HTML elements and decoded attribute values (ignoring comments and body text)
+  // to reject dangerous constructs, inline <script> bodies, or unverified script/link assets.
+  const elements = scanHtmlElements(htmlText);
+  let scriptCount = 0;
+
+  for (const el of elements) {
+    if (el.tagName === "iframe") {
+      throw new Error("HTML audit failed: unexpected <iframe> detected");
+    }
+    if (el.tagName === "base") {
+      throw new Error("HTML audit failed: unexpected <base> detected");
+    }
+
+    for (const attr of el.attrs) {
+      if (/^on[a-z]+$/i.test(attr.name)) {
+        throw new Error(`HTML audit failed: inline event handler detected (${attr.name})`);
+      }
+      if (URI_ATTR_NAMES.has(attr.name) && isJavaScriptUri(attr.value)) {
+        throw new Error(`HTML audit failed: javascript: URI detected in ${attr.name}`);
+      }
+    }
+
+    if (el.tagName === "meta") {
+      const isRefresh = el.attrs.some(
+        (attr) => attr.name === "http-equiv" && attr.value.trim().toLowerCase() === "refresh",
+      );
+      if (isRefresh) {
+        for (const attr of el.attrs) {
+          if (attr.name !== "content") continue;
+          const urlMatch = /;\s*url\s*=\s*(?:"([^"]*)"|'([^']*)'|(.*))/i.exec(attr.value);
+          const refreshTarget = urlMatch?.[1] ?? urlMatch?.[2] ?? urlMatch?.[3] ?? "";
+          if (refreshTarget && isJavaScriptUri(refreshTarget)) {
+            throw new Error("HTML audit failed: javascript: URI detected in meta refresh");
+          }
+        }
+      }
+    }
+
+    if (el.tagName === "script") {
+      scriptCount++;
+      if (el.unclosed) {
+        throw new Error("HTML audit failed: unclosed <script> tag detected");
+      }
+      if (el.rawText.trim().length > 0) {
+        throw new Error("HTML audit failed: unexpected inline <script> detected");
+      }
+      const srcAttrs = el.attrs.filter((attr) => attr.name === "src");
+      if (srcAttrs.length === 0) {
+        throw new Error("HTML audit failed: untrusted script src (missing)");
+      }
+      for (const attr of srcAttrs) {
+        const src = attr.value;
+        if (!src.startsWith("/") || src.startsWith("//") || !Object.hasOwn(allowedFiles, src)) {
+          throw new Error(`HTML audit failed: untrusted script src (${src || "missing"})`);
+        }
+      }
+    }
+
+    if (el.tagName === "link") {
+      const relTokens = el.attrs
+        .filter((attr) => attr.name === "rel")
+        .flatMap((attr) =>
+          attr.value
+            .toLowerCase()
+            .split(/[\t\n\f\r ]+/)
+            .filter(Boolean),
+        );
+      if (relTokens.includes("stylesheet") || relTokens.includes("modulepreload")) {
+        const hrefAttrs = el.attrs.filter((attr) => attr.name === "href");
+        if (hrefAttrs.length === 0) {
+          throw new Error("HTML audit failed: untrusted link href (missing)");
+        }
+        for (const attr of hrefAttrs) {
+          const href = attr.value;
+          if (
+            !href.startsWith("/") ||
+            href.startsWith("//") ||
+            !Object.hasOwn(allowedFiles, href)
+          ) {
+            throw new Error(`HTML audit failed: untrusted link href (${href || "missing"})`);
+          }
+        }
+      }
+    }
+  }
+
+  if (scriptCount === 0) {
+    throw new Error("HTML audit failed: expected application <script> tag not found");
   }
 }
 

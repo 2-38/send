@@ -290,8 +290,28 @@ describe("fail-closed deployment verification against GitHub trust anchor", () =
         expected: /untrusted link href/i,
       },
       {
+        label: "data-rel before real stylesheet rel",
+        html: `<!doctype html><html><head><link data-rel="icon" rel="stylesheet" href="https://evil.example/x.css"><script type="module" src="/assets/app.js"></script></head><body>ok</body></html>`,
+        expected: /untrusted link href/i,
+      },
+      {
+        label: "entity-encoded stylesheet rel",
+        html: `<!doctype html><html><head><link rel="style&#115;heet" href="https://evil.example/x.css"><script type="module" src="/assets/app.js"></script></head><body>ok</body></html>`,
+        expected: /untrusted link href/i,
+      },
+      {
         label: "inline event handler",
         html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body onload="alert(1)">ok</body></html>`,
+        expected: /inline event handler/i,
+      },
+      {
+        label: "slash-delimited inline event handler",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><svg/onload=alert(1)></body></html>`,
+        expected: /inline event handler/i,
+      },
+      {
+        label: "quote-adjacent inline event handler",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><img src="/assets/app.css"onerror=alert(1)></body></html>`,
         expected: /inline event handler/i,
       },
       {
@@ -303,6 +323,16 @@ describe("fail-closed deployment verification against GitHub trust anchor", () =
         label: "javascript URI",
         html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><a href="javascript:alert(1)">x</a></body></html>`,
         expected: /javascript:/i,
+      },
+      {
+        label: "entity-encoded javascript URI",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><a href="java&#x73;cript&colon;alert(1)">x</a></body></html>`,
+        expected: /javascript:/i,
+      },
+      {
+        label: "commented-out only script tag",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><!-- <script type="module" src="/assets/app.js"></script> --></head><body>ok</body></html>`,
+        expected: /script.*not found/i,
       },
     ];
 
@@ -397,6 +427,29 @@ describe("fail-closed deployment verification against GitHub trust anchor", () =
         tc.label,
       ).rejects.toThrow(tc.expected);
     }
+
+    // Benign prose and comments mentioning javascript: / <iframe> / onload= must NOT trigger false positives
+    activeHtml = Buffer.from(
+      `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><!-- Avoid javascript: URLs and <iframe> or onload= handlers --><p>javascript: URL は使用しないでください。</p></body></html>`,
+      "utf8",
+    );
+    activeManifest = {
+      schema: 1,
+      repository: "kandotrun/send",
+      commit,
+      builtAt: "2026-12-21T00:00:00.000Z",
+      files: {
+        "/": sha256Hex(activeHtml),
+        "/assets/app.css": sha256Hex(cssBytes),
+        "/assets/app.js": sha256Hex(jsBytes),
+        "/SKILL.md": sha256Hex(skillBytes),
+      },
+    };
+    const benignOk = await verifyDeployment(site.origin, {
+      githubApiBase: gh.origin,
+      allowCustomAssetHosts: true,
+    });
+    expect(benignOk.verified).toBe(true);
   });
 });
 
