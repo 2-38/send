@@ -445,6 +445,21 @@ describe("fail-closed deployment verification against GitHub trust anchor", () =
         expected: /unmatched closing tag|unclosed foreign element/i,
       },
       {
+        label: "frameset insertion mode ignoring title must fail closed",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><frameset><title><frame src="https://evil.example" onload="alert(1)"></title></frameset></html>`,
+        expected: /unsupported <frameset>/i,
+      },
+      {
+        label: "select insertion mode ignoring title must fail closed",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><select><title><script src="/unverified.js"></script></title></select></body></html>`,
+        expected: /unsupported <title> inside <select>/i,
+      },
+      {
+        label: "self-closing slash on select still enters select insertion mode and fails closed",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><select/><title><script src="/unverified.js"></script></title></select></body></html>`,
+        expected: /unsupported <title> inside <select>/i,
+      },
+      {
         label: "uppercase hex entity in javascript URI must be decoded and rejected",
         html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><a href="java&#X73;cript:alert(1)">x</a></body></html>`,
         expected: /javascript:/i,

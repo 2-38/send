@@ -168,6 +168,18 @@ const HTML_RAW_OR_RCDATA_TAGS = new Set(["script", "style", "textarea", "title",
 
 const UNSUPPORTED_RAW_TEXT_TAGS = new Set(["xmp", "noembed", "noframes", "plaintext", "listing"]);
 
+const UNSUPPORTED_STRUCTURAL_TAGS = new Set([
+  "frameset",
+  "frame",
+  "template",
+  "object",
+  "embed",
+  "applet",
+  "portal",
+]);
+
+const SELECT_ALLOWED_CHILD_TAGS = new Set(["option", "optgroup", "hr"]);
+
 const HTML_VOID_TAGS = new Set([
   "area",
   "base",
@@ -287,6 +299,7 @@ function scanHtmlElements(html, options = {}) {
   const len = html.length;
   let i = 0;
   const nsStack = [];
+  let inSelect = false;
   let unsupportedForeignReason = null;
   const noteUnsupportedForeign = (reason) => {
     if (!unsupportedForeignReason) unsupportedForeignReason = reason;
@@ -344,6 +357,16 @@ function scanHtmlElements(html, options = {}) {
       while (endPos < len && isAsciiWhitespace(html[endPos])) endPos++;
       if (endPos >= len || html[endPos] !== ">") {
         throw new Error(`HTML audit failed: malformed end tag </${endTagName}>`);
+      }
+
+      if (inSelect) {
+        if (endTagName === "select") {
+          inSelect = false;
+        } else if (!SELECT_ALLOWED_CHILD_TAGS.has(endTagName)) {
+          throw new Error(
+            `HTML audit failed: unsupported end tag </${endTagName}> inside <select>`,
+          );
+        }
       }
 
       const top = nsStack.length > 0 ? nsStack[nsStack.length - 1] : null;
@@ -489,6 +512,14 @@ function scanHtmlElements(html, options = {}) {
       throw new Error(`HTML audit failed: unclosed <${tagName}> tag detected`);
     }
 
+    if (UNSUPPORTED_STRUCTURAL_TAGS.has(tagName)) {
+      throw new Error(`HTML audit failed: unsupported <${tagName}> element detected`);
+    }
+
+    if (inSelect && !SELECT_ALLOWED_CHILD_TAGS.has(tagName)) {
+      throw new Error(`HTML audit failed: unsupported <${tagName}> inside <select>`);
+    }
+
     if (isForeignNs(currentNs()) && isForeignBreakoutStartTag(tagName, attrs)) {
       noteUnsupportedForeign(`unsupported foreign breakout tag <${tagName}>`);
       while (nsStack.length > 0 && isForeignNs(nsStack[nsStack.length - 1].ns)) {
@@ -515,6 +546,13 @@ function scanHtmlElements(html, options = {}) {
           break;
         }
       }
+    }
+
+    if (!inForeign && tagName === "select") {
+      if (strictNoscriptInner) {
+        throw new Error("HTML audit failed: unsupported <select> inside <noscript>");
+      }
+      inSelect = true;
     }
 
     let rawText = "";
@@ -592,6 +630,10 @@ function scanHtmlElements(html, options = {}) {
     }
 
     elements.push({ tagName, attrs, rawText, unclosed, inForeign });
+  }
+
+  if (inSelect) {
+    throw new Error("HTML audit failed: unclosed <select> tag detected");
   }
 
   if (nsStack.length > 0) {
