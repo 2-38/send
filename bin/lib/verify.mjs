@@ -325,6 +325,9 @@ function scanHtmlElements(html) {
       lastWasSlash = false;
 
       const attrStart = i;
+      if (i < len && html[i] === "=") {
+        i++;
+      }
       while (i < len) {
         const ch = html[i];
         if (isAsciiWhitespace(ch) || ch === "/" || ch === "=" || ch === ">") break;
@@ -430,6 +433,9 @@ function auditHtmlAssets(htmlText, allowedFiles) {
     }
 
     for (const attr of el.attrs) {
+      if (attr.name.startsWith("=")) {
+        throw new Error(`HTML audit failed: malformed attribute name (${attr.name})`);
+      }
       if (/^on[a-z]+$/i.test(attr.name)) {
         throw new Error(`HTML audit failed: inline event handler detected (${attr.name})`);
       }

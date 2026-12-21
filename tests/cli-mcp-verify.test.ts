@@ -315,6 +315,11 @@ describe("fail-closed deployment verification against GitHub trust anchor", () =
         expected: /inline event handler/i,
       },
       {
+        label: "standalone equals sign before inline event handler",
+        html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><img = onerror="alert(1)" src="/assets/app.css"></body></html>`,
+        expected: /malformed attribute|inline event handler/i,
+      },
+      {
         label: "iframe injection",
         html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><iframe src="https://evil.example"></iframe></body></html>`,
         expected: /iframe/i,
