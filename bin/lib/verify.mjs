@@ -719,7 +719,7 @@ function auditHtmlElementList(elements, allowedFiles, options = {}) {
         for (const attr of el.attrs) {
           if (attr.name !== "content") continue;
           const urlMatch =
-            /[;,\t\n\f\r ]+(?:url[\t\n\f\r ]*=[\t\n\f\r ]*)?(?:"([^"]*)"|'([^']*)'|(.*))/i.exec(
+            /^[\t\n\f\r ]*[0-9]+(?:\.[0-9]*)?[\t\n\f\r ]*(?:[;,][\t\n\f\r ]*|[\t\n\f\r ]+)(?:url[\t\n\f\r ]*=[\t\n\f\r ]*)?(?:"([^"]*)"|'([^']*)'|(.*))$/is.exec(
               attr.value,
             );
           const refreshTarget = urlMatch?.[1] ?? urlMatch?.[2] ?? urlMatch?.[3] ?? "";
@@ -895,29 +895,60 @@ async function fetchGithubTrustManifest(commit, options) {
   if (!asset || typeof asset.browser_download_url !== "string") {
     throw new Error(`GitHub release ${tag} missing build-manifest.json asset. Failing closed.`);
   }
-  const assetUrl = new URL(asset.browser_download_url);
-  if (
-    !options.allowCustomAssetHosts &&
-    (assetUrl.protocol !== "https:" || !ALLOWED_GITHUB_ASSET_HOSTS.has(assetUrl.hostname))
-  ) {
-    throw new Error(`Untrusted GitHub asset host: ${assetUrl.hostname}. Failing closed.`);
+  const isTrustedAssetUrl = (u) => {
+    if (u.username || u.password) return false;
+    if (options.allowCustomAssetHosts) {
+      return u.protocol === "https:" || isLoopbackOrigin(u.origin);
+    }
+    return u.protocol === "https:" && ALLOWED_GITHUB_ASSET_HOSTS.has(u.hostname);
+  };
+  let currentAssetUrl = new URL(asset.browser_download_url);
+  if (!isTrustedAssetUrl(currentAssetUrl)) {
+    throw new Error(`Untrusted GitHub asset host: ${currentAssetUrl.hostname}. Failing closed.`);
   }
 
-  const assetRes = await fetch(asset.browser_download_url, {
-    method: "GET",
-    headers: { "User-Agent": "send-v2-verifier" },
-    cache: "no-store",
-    redirect: "follow",
-    signal: AbortSignal.timeout(20_000),
-  });
-  if (!assetRes.ok) {
-    throw new Error(
-      `Failed to fetch GitHub build-manifest.json asset (HTTP ${assetRes.status}). Failing closed.`,
-    );
+  const maxAssetRedirects = 5;
+  let assetRes = null;
+  for (let hop = 0; hop <= maxAssetRedirects; hop++) {
+    assetRes = await fetch(currentAssetUrl.toString(), {
+      method: "GET",
+      headers: { "User-Agent": "send-v2-verifier" },
+      cache: "no-store",
+      redirect: "manual",
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (
+      assetRes.status === 301 ||
+      assetRes.status === 302 ||
+      assetRes.status === 303 ||
+      assetRes.status === 307 ||
+      assetRes.status === 308
+    ) {
+      const location = assetRes.headers.get("location");
+      await assetRes.body?.cancel();
+      if (!location) {
+        throw new Error(
+          `GitHub asset redirect missing Location header (HTTP ${assetRes.status}). Failing closed.`,
+        );
+      }
+      if (hop === maxAssetRedirects) {
+        throw new Error("Too many redirects fetching GitHub build-manifest.json. Failing closed.");
+      }
+      const nextUrl = new URL(location, currentAssetUrl);
+      if (!isTrustedAssetUrl(nextUrl)) {
+        throw new Error(
+          `Untrusted redirected GitHub asset host: ${nextUrl.hostname} (${nextUrl.protocol}). Failing closed.`,
+        );
+      }
+      currentAssetUrl = nextUrl;
+      continue;
+    }
+    break;
   }
-  const finalHost = new URL(assetRes.url).hostname;
-  if (!options.allowCustomAssetHosts && !ALLOWED_GITHUB_ASSET_HOSTS.has(finalHost)) {
-    throw new Error(`Untrusted redirected GitHub asset host: ${finalHost}. Failing closed.`);
+  if (!assetRes || !assetRes.ok) {
+    throw new Error(
+      `Failed to fetch GitHub build-manifest.json asset (HTTP ${assetRes?.status ?? "unknown"}). Failing closed.`,
+    );
   }
   const parsed = await assetRes.json();
   return validateManifestShape(parsed, repository, "GitHub trust manifest");

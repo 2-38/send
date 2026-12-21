@@ -470,6 +470,12 @@ describe("fail-closed deployment verification against GitHub trust anchor", () =
         expected: /javascript:|unsupported SVG/i,
       },
       {
+        label:
+          "meta refresh with leading whitespace before delay and javascript URI must fail closed",
+        html: `<!doctype html><html><head><meta http-equiv="refresh" content=" 0;url=javascript:alert(1)"><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body>ok</body></html>`,
+        expected: /javascript: URI detected in meta refresh/i,
+      },
+      {
         label: "uppercase hex entity in javascript URI must be decoded and rejected",
         html: `<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script type="module" src="/assets/app.js"></script></head><body><a href="java&#X73;cript:alert(1)">x</a></body></html>`,
         expected: /javascript:/i,
@@ -608,6 +614,42 @@ describe("fail-closed deployment verification against GitHub trust anchor", () =
         allowCustomAssetHosts: true,
       }),
     ).rejects.toThrow(/https/i);
+
+    // Redirecting GitHub asset download to a plaintext HTTP or untrusted host must fail closed before following the hop
+    const redirectGh = await startFixtureServer((req, res) => {
+      if (req.url === `/repos/kandotrun/send/releases/tags/build-${commit.slice(0, 12)}`) {
+        res.setHeader("Content-Type", "application/json");
+        res.end(
+          JSON.stringify({
+            tag_name: `build-${commit.slice(0, 12)}`,
+            draft: false,
+            target_commitish: commit,
+            assets: [
+              {
+                name: "build-manifest.json",
+                browser_download_url: `${redirectGh.origin}/download/hop`,
+              },
+            ],
+          }),
+        );
+        return;
+      }
+      if (req.url === "/download/hop") {
+        res.statusCode = 302;
+        res.setHeader("Location", "http://github.com/downgrade/build-manifest.json");
+        res.end();
+        return;
+      }
+      res.statusCode = 404;
+      res.end("not found");
+    });
+    servers.push(redirectGh.server);
+    await expect(
+      verifyDeployment(site.origin, {
+        githubApiBase: redirectGh.origin,
+        allowCustomAssetHosts: true,
+      }),
+    ).rejects.toThrow(/untrusted redirected GitHub asset host/i);
   });
 });
 
