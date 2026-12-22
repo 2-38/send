@@ -1,9 +1,12 @@
 import { createHash } from "node:crypto";
 import {
-  chmodSync,
+  accessSync,
   closeSync,
   existsSync,
+  fchmodSync,
   constants as fsConstants,
+  fstatSync,
+  ftruncateSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -82,7 +85,45 @@ function tryLstatSync(targetPath) {
 function assertPathInsideDir(realDir, candidatePath) {
   const rel = relative(realDir, candidatePath);
   if (!rel || rel.startsWith("..") || isAbsolute(rel) || rel.includes(sep)) {
-    throw new Error("Refused to write outside outputDir.");
+    throw new Error("outputDir の外への書き込みは拒否しました。");
+  }
+}
+
+function buildCandidateName(safeName, counter) {
+  if (counter === 0) return safeName;
+  const dot = safeName.lastIndexOf(".");
+  return dot > 0
+    ? `${safeName.slice(0, dot)}-${counter}${safeName.slice(dot)}`
+    : `${safeName}-${counter}`;
+}
+
+function validateDirCandidateBeforeClaim(realDir, rawName) {
+  try {
+    accessSync(realDir, fsConstants.W_OK);
+  } catch {
+    throw new Error("outputDir に書き込み権限がありません（転送は消費されていません）。");
+  }
+  const safeName = safeDownloadName(basename(String(rawName ?? "").replace(/\\/g, "/")));
+  for (let counter = 0; ; counter++) {
+    const nextName = buildCandidateName(safeName, counter);
+    const candidate = resolve(realDir, nextName);
+    assertPathInsideDir(realDir, candidate);
+    let existing;
+    try {
+      existing = tryLstatSync(candidate);
+    } catch (err) {
+      if (err && typeof err === "object" && "code" in err && err.code === "ENAMETOOLONG") {
+        const localized = new Error(
+          "ファイル名が長すぎるため保存できません（転送は消費されていません）。",
+        );
+        localized.code = "ENAMETOOLONG";
+        throw localized;
+      }
+      throw err;
+    }
+    if (existing === null) {
+      return { counter, path: candidate, safeName: nextName };
+    }
   }
 }
 
@@ -94,12 +135,7 @@ export function safeOutputPath(outputDir, rawName) {
   let candidate = join(realDir, safeName);
   let counter = 1;
   while (tryLstatSync(candidate) !== null) {
-    const dot = safeName.lastIndexOf(".");
-    const nextName =
-      dot > 0
-        ? `${safeName.slice(0, dot)}-${counter}${safeName.slice(dot)}`
-        : `${safeName}-${counter}`;
-    candidate = join(realDir, nextName);
+    candidate = join(realDir, buildCandidateName(safeName, counter));
     counter++;
   }
   const normalized = resolve(candidate);
@@ -107,36 +143,51 @@ export function safeOutputPath(outputDir, rawName) {
   return { path: normalized, safeName };
 }
 
-function writeFileSecureInDir(outputDir, rawName, data) {
-  const resolvedDir = resolve(outputDir);
-  mkdirSync(resolvedDir, { recursive: true });
-  const realDir = realpathSync(resolvedDir);
+function writeFileSecureInDir(realDir, rawName, data, startCounter = 0) {
+  if (realpathSync(realDir) !== realDir || !statSync(realDir).isDirectory()) {
+    throw new Error("保存先ディレクトリが変更されたため書き込みを拒否しました。");
+  }
   const safeName = safeDownloadName(basename(String(rawName ?? "").replace(/\\/g, "/")));
-  const dot = safeName.lastIndexOf(".");
+  const flags =
+    fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW ?? 0);
 
-  for (let counter = 0; counter < 1000; counter++) {
-    const nextName =
-      counter === 0
-        ? safeName
-        : dot > 0
-          ? `${safeName.slice(0, dot)}-${counter}${safeName.slice(dot)}`
-          : `${safeName}-${counter}`;
+  for (let counter = startCounter; ; counter++) {
+    const nextName = buildCandidateName(safeName, counter);
     const candidate = resolve(realDir, nextName);
     assertPathInsideDir(realDir, candidate);
     let fd;
     try {
-      fd = openSync(candidate, "wx", 0o600);
+      fd = openSync(candidate, flags, 0o600);
     } catch (err) {
       if (err && typeof err === "object" && "code" in err && err.code === "EEXIST") {
         continue;
       }
+      if (err && typeof err === "object" && "code" in err && err.code === "ENAMETOOLONG") {
+        const localized = new Error("ファイル名が長すぎるため保存できません。");
+        localized.code = "ENAMETOOLONG";
+        throw localized;
+      }
       throw err;
     }
     try {
+      if (process.platform !== "win32") {
+        fchmodSync(fd, 0o600);
+      }
       writeFileSync(fd, data);
-    } finally {
-      closeSync(fd);
+    } catch (err) {
+      try {
+        closeSync(fd);
+      } catch {
+        // ignore close error on failure path
+      }
+      try {
+        unlinkSync(candidate);
+      } catch {
+        // Best-effort cleanup of partially created file
+      }
+      throw err;
     }
+    closeSync(fd);
     const writtenReal = realpathSync(candidate);
     const writtenRel = relative(realDir, writtenReal);
     if (!writtenRel || writtenRel.startsWith("..") || isAbsolute(writtenRel)) {
@@ -145,16 +196,10 @@ function writeFileSecureInDir(outputDir, rawName, data) {
       } catch {
         // Best-effort cleanup on symlink escape
       }
-      throw new Error("Refused to write outside outputDir.");
-    }
-    try {
-      chmodSync(writtenReal, 0o600);
-    } catch {
-      // Best-effort permission tightening on platforms without POSIX chmod
+      throw new Error("outputDir の外への書き込みは拒否しました。");
     }
     return { path: writtenReal, safeName: nextName };
   }
-  throw new Error("Could not allocate unique filename inside outputDir.");
 }
 
 export function parseLink(input, expectedKind) {
@@ -755,7 +800,7 @@ export async function inspectTransfer(readUrl, { passphrase } = {}) {
       (isV2 &&
         (manifest.burnAfterRead !== burnAfterRead || manifest.hasPassphrase !== requiresPasscode))
     ) {
-      throw new Error("Manifest metadata mismatch.");
+      throw new Error("マニフェストのメタデータが一致しません。");
     }
     manifestDecrypted = true;
   }
@@ -817,39 +862,80 @@ export async function receiveTransfer(readUrl, { passphrase, outputDir, outputFi
   // Validate destination path BEFORE claiming/consuming a burn-after-read transfer.
   let saveMode = null;
   let saveDir = null;
+  let saveStartCounter = 0;
   let targetSavePath = null;
   if (outputFile) {
     const target = resolve(outputFile);
-    const targetLstat = tryLstatSync(target);
+    let targetLstat;
+    try {
+      targetLstat = tryLstatSync(target);
+    } catch (err) {
+      if (err && typeof err === "object" && "code" in err && err.code === "ENAMETOOLONG") {
+        const localized = new Error(
+          "保存先のパスが長すぎるため保存できません（転送は消費されていません）。",
+        );
+        localized.code = "ENAMETOOLONG";
+        throw localized;
+      }
+      throw err;
+    }
     if (targetLstat) {
       if (targetLstat.isSymbolicLink()) {
         throw new Error(
-          "Refused to write decrypted transfer through a symlink (transfer was NOT consumed).",
+          "シンボリックリンク経由での保存は拒否しました（転送は消費されていません）。",
         );
       }
       if (targetLstat.isDirectory()) {
+        const realDir = realpathSync(target);
+        const pre = validateDirCandidateBeforeClaim(realDir, manifest.name);
         saveMode = "dir";
-        saveDir = target;
+        saveDir = realDir;
+        saveStartCounter = pre.counter;
       } else {
+        if (!targetLstat.isFile()) {
+          throw new Error(
+            "保存先は通常ファイルまたはディレクトリである必要があります（転送は消費されていません）。",
+          );
+        }
+        const realParent = realpathSync(resolve(target, ".."));
         saveMode = "file";
-        targetSavePath = target;
+        targetSavePath = join(realParent, basename(target));
       }
     } else {
       const parent = resolve(target, "..");
       if (!existsSync(parent) || !statSync(parent).isDirectory()) {
-        throw new Error("Output parent directory does not exist (transfer was NOT consumed).");
+        throw new Error("保存先の親ディレクトリが存在しません（転送は消費されていません）。");
+      }
+      const realParent = realpathSync(parent);
+      try {
+        accessSync(realParent, fsConstants.W_OK);
+      } catch {
+        throw new Error(
+          "保存先の親ディレクトリに書き込み権限がありません（転送は消費されていません）。",
+        );
       }
       saveMode = "file";
-      targetSavePath = target;
+      targetSavePath = join(realParent, basename(target));
     }
   } else if (outputDir) {
     const resolvedDir = resolve(outputDir);
-    mkdirSync(resolvedDir, { recursive: true });
-    if (!statSync(realpathSync(resolvedDir)).isDirectory()) {
-      throw new Error("outputDir is not a directory (transfer was NOT consumed).");
+    const existingDir = tryLstatSync(resolvedDir);
+    if (!existingDir) {
+      mkdirSync(resolvedDir, { recursive: true });
     }
+    let realDir;
+    try {
+      realDir = realpathSync(resolvedDir);
+    } catch {
+      throw new Error("outputDir はディレクトリではありません（転送は消費されていません）。");
+    }
+    if (!statSync(realDir).isDirectory()) {
+      throw new Error("outputDir はディレクトリではありません（転送は消費されていません）。");
+    }
+    const pre = validateDirCandidateBeforeClaim(realDir, manifest.name);
     saveMode = "dir";
-    saveDir = resolvedDir;
+    saveDir = realDir;
+    saveStartCounter = pre.counter;
   }
 
   const keys = isV2
@@ -923,28 +1009,26 @@ export async function receiveTransfer(readUrl, { passphrase, outputDir, outputFi
   let savedPath = null;
   let savedSafeName = safeDownloadName(manifest.name);
   if (saveMode === "dir" && saveDir) {
-    const written = writeFileSecureInDir(saveDir, manifest.name, plaintext);
+    const written = writeFileSecureInDir(saveDir, manifest.name, plaintext, saveStartCounter);
     savedPath = written.path;
     savedSafeName = written.safeName;
   } else if (saveMode === "file" && targetSavePath) {
     if (tryLstatSync(targetSavePath)?.isSymbolicLink()) {
-      throw new Error("Refused to write decrypted transfer through a symlink.");
+      throw new Error("シンボリックリンク経由での保存は拒否しました。");
     }
-    const flags =
-      fsConstants.O_WRONLY |
-      fsConstants.O_CREAT |
-      fsConstants.O_TRUNC |
-      (fsConstants.O_NOFOLLOW ?? 0);
+    const flags = fsConstants.O_WRONLY | fsConstants.O_CREAT | (fsConstants.O_NOFOLLOW ?? 0);
     const fd = openSync(targetSavePath, flags, 0o600);
     try {
+      if (!fstatSync(fd).isFile()) {
+        throw new Error("保存先は通常ファイルである必要があります。");
+      }
+      if (process.platform !== "win32") {
+        fchmodSync(fd, 0o600);
+      }
+      ftruncateSync(fd, 0);
       writeFileSync(fd, plaintext);
     } finally {
       closeSync(fd);
-    }
-    try {
-      chmodSync(targetSavePath, 0o600);
-    } catch {
-      // Best-effort permission tightening
     }
     savedPath = targetSavePath;
   }

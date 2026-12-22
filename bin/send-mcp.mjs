@@ -159,9 +159,17 @@ function toolErr(id, error) {
 function parseBoundedInteger(value, fallback, min, max, fieldName) {
   if (value === undefined || value === null) return fallback;
   if (typeof value !== "number" || !Number.isInteger(value)) {
-    throw new Error(`${fieldName} must be an integer.`);
+    throw new Error(`${fieldName} には整数を指定してください。`);
   }
   return Math.min(max, Math.max(min, value));
+}
+
+function isPlainObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isValidJsonRpcId(value) {
+  return value === null || typeof value === "string" || typeof value === "number";
 }
 
 async function handleToolCall(id, name, args) {
@@ -384,19 +392,42 @@ rl.on("line", async (line) => {
     sendMessage({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } });
     return;
   }
-  if (!req || typeof req !== "object" || Array.isArray(req) || typeof req.method !== "string") {
-    const reqId =
-      req && typeof req === "object" && !Array.isArray(req) && "id" in req ? req.id : null;
+  if (!isPlainObject(req)) {
     sendMessage({
       jsonrpc: "2.0",
-      id: reqId,
+      id: null,
+      error: { code: -32600, message: "Invalid Request" },
+    });
+    return;
+  }
+  const hasId = Object.hasOwn(req, "id");
+  const validId = !hasId || isValidJsonRpcId(req.id);
+  const safeErrorId = hasId && validId ? req.id : null;
+  if (
+    req.jsonrpc !== "2.0" ||
+    !validId ||
+    typeof req.method !== "string" ||
+    req.method.length === 0
+  ) {
+    sendMessage({
+      jsonrpc: "2.0",
+      id: safeErrorId,
       error: { code: -32600, message: "Invalid Request" },
     });
     return;
   }
   const { id, method } = req;
-  const params =
-    req.params && typeof req.params === "object" && !Array.isArray(req.params) ? req.params : {};
+  if (req.params !== undefined && !isPlainObject(req.params)) {
+    if (id !== undefined) {
+      sendMessage({
+        jsonrpc: "2.0",
+        id,
+        error: { code: -32602, message: "params にはオブジェクトを指定してください。" },
+      });
+    }
+    return;
+  }
+  const params = req.params ?? {};
   if (method === "notifications/initialized") return;
   if (method === "ping") {
     sendMessage({ jsonrpc: "2.0", id, result: {} });
@@ -495,11 +526,27 @@ rl.on("line", async (line) => {
     return;
   }
   if (method === "tools/call") {
-    const toolArgs =
-      params.arguments && typeof params.arguments === "object" && !Array.isArray(params.arguments)
-        ? params.arguments
-        : {};
-    await handleToolCall(id, params.name, toolArgs);
+    if (typeof params.name !== "string" || !params.name) {
+      if (id !== undefined) {
+        sendMessage({
+          jsonrpc: "2.0",
+          id,
+          error: { code: -32602, message: "params.name には文字列を指定してください。" },
+        });
+      }
+      return;
+    }
+    if (params.arguments !== undefined && !isPlainObject(params.arguments)) {
+      if (id !== undefined) {
+        sendMessage({
+          jsonrpc: "2.0",
+          id,
+          error: { code: -32602, message: "params.arguments にはオブジェクトを指定してください。" },
+        });
+      }
+      return;
+    }
+    await handleToolCall(id, params.name, params.arguments ?? {});
     return;
   }
   if (id !== undefined) {
