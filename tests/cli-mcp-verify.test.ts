@@ -1,6 +1,15 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -1026,5 +1035,198 @@ describe("zero-dependency CLI and local stdio MCP against real Worker D1/R2", ()
     expect(received.passkeySignature.verified).toBe(true);
     expect(received.savedPath.startsWith(`${outDir}/`)).toBe(true);
     expect(readFileSync(received.savedPath)).toEqual(payload);
+    // Decrypted output files must be created with owner-only 0600 permissions
+    expect(statSync(received.savedPath).mode & 0o777).toBe(0o600);
+  });
+
+  it("rejects inconsistent manifest bounds, symlink outputs without burning, and malformed MCP inputs", async () => {
+    const origin = await startBridgedWorker();
+    tempDir = mkdtempSync(join(tmpdir(), "send-hardening-test-"));
+
+    // 1. Upload a burn-after-read text transfer via CLI
+    const secretText = "burn-protected-payload-123";
+    const sendRes = await runCli(
+      ["--origin", origin, "--allow-unverified-local", "--burn", "--ttl", "1h", "--json"],
+      { stdin: secretText },
+    );
+    expect(sendRes.code, sendRes.stderr).toBe(0);
+    const created = JSON.parse(sendRes.stdout) as { readUrl: string; manageUrl: string };
+
+    // 2. Refusing a symlink (including dangling symlink) --out target must NOT burn the transfer
+    const danglingLink = join(tempDir, "dangling-link.txt");
+    symlinkSync(join(tempDir, "never-create-me.txt"), danglingLink);
+    const symlinkGet = await runCli(
+      ["get", "--url-env", "SEND_URL", "--out", danglingLink, "--allow-unverified-local"],
+      { env: { SEND_URL: created.readUrl } },
+    );
+    expect(symlinkGet.code).not.toBe(0);
+    expect(symlinkGet.stderr).toMatch(/symlink/i);
+
+    // 3. MCP receive_send rejects non-integer maxInlineTextBytes (cannot bypass inline cap with NaN)
+    //    and handles non-object JSON-RPC requests with -32600 without crashing
+    const mcpResponses = await callMcpStdio(
+      [
+        {
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: {
+            name: "receive_send",
+            arguments: { readUrl: created.readUrl, maxInlineTextBytes: "unlimited" },
+          },
+        },
+        {
+          jsonrpc: "2.0",
+          id: 2,
+          method: "tools/call",
+          params: {
+            name: "check_send_status",
+            arguments: { manageUrl: created.manageUrl, waitSeconds: "forever" },
+          },
+        },
+      ],
+      { SEND_ALLOW_UNVERIFIED_LOCAL: "1" },
+    );
+    expect((mcpResponses[0]!.result as { isError?: boolean }).isError).toBe(true);
+    expect(
+      (mcpResponses[0]!.result as { content: Array<{ text: string }> }).content[0]!.text,
+    ).toMatch(/maxInlineTextBytes must be an integer/i);
+    expect((mcpResponses[1]!.result as { isError?: boolean }).isError).toBe(true);
+    expect(
+      (mcpResponses[1]!.result as { content: Array<{ text: string }> }).content[0]!.text,
+    ).toMatch(/waitSeconds must be an integer/i);
+
+    // 4. Non-object JSON-RPC input (`null`) returns JSON-RPC -32600 Invalid Request and keeps server alive
+    const invalidRpc = await new Promise<Array<Record<string, unknown>>>(
+      (resolvePromise, reject) => {
+        const child = spawn(process.execPath, [resolve("bin/send-mcp.mjs")], {
+          stdio: ["pipe", "pipe", "pipe"],
+        });
+        let buf = "";
+        let stderr = "";
+        const out: Array<Record<string, unknown>> = [];
+        child.stdout.on("data", (d) => {
+          buf += d.toString("utf8");
+          const lines = buf.split("\n");
+          buf = lines.pop() ?? "";
+          for (const line of lines) {
+            if (!line.trim()) continue;
+            out.push(JSON.parse(line) as Record<string, unknown>);
+            if (out.length >= 2) child.stdin.end();
+          }
+        });
+        child.stderr.on("data", (d) => {
+          stderr += d.toString("utf8");
+        });
+        child.on("close", (code) => {
+          if (out.length < 2) reject(new Error(`MCP exited (${code}): ${stderr}`));
+          else resolvePromise(out);
+        });
+        child.stdin.write("null\n");
+        child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 9, method: "ping" })}\n`);
+      },
+    );
+    expect((invalidRpc[0]!.error as { code: number }).code).toBe(-32600);
+    expect(invalidRpc[1]!.id).toBe(9);
+
+    // 5. Original burn-after-read transfer is still intact and saves with 0600 inside outputDir,
+    //    skipping a pre-existing dangling symlink sharing the target filename via atomic wx creation
+    const recvDir = join(tempDir, "recv");
+    mkdirSync(recvDir, { recursive: true });
+    const outsideTarget = join(tempDir, "outside-victim.txt");
+    symlinkSync(outsideTarget, join(recvDir, "文章.txt"));
+    const goodGet = await runCli(
+      ["get", "--url-env", "SEND_URL", "--out", recvDir, "--allow-unverified-local", "--json"],
+      { env: { SEND_URL: created.readUrl } },
+    );
+    expect(goodGet.code, goodGet.stderr).toBe(0);
+    const savedInfo = JSON.parse(goodGet.stdout) as { savedPath: string; safeName: string };
+    expect(savedInfo.savedPath).toBe(join(recvDir, "文章-1.txt"));
+    expect(readFileSync(savedInfo.savedPath, "utf8")).toBe(secretText);
+    expect(statSync(savedInfo.savedPath).mode & 0o777).toBe(0o600);
+    expect(existsSync(outsideTarget)).toBe(false);
+
+    // 6. Crafted manifest with inconsistent size/chunkCount is rejected in inspectTransfer before any chunk download
+    const bogusTransfer = await runCli(["--origin", origin, "--allow-unverified-local", "--json"], {
+      stdin: "placeholder",
+    });
+    expect(bogusTransfer.code).toBe(0);
+    const { readUrl: validUrl } = JSON.parse(bogusTransfer.stdout) as { readUrl: string };
+    const hashParts = validUrl.split("#r=")[1]!.split(".");
+    const bogusId = hashParts[0]!;
+    const bogusKey = hashParts[2]!;
+    const keyBytes = Buffer.from(bogusKey, "base64url");
+    const rootHkdf = await crypto.subtle.importKey("raw", keyBytes, "HKDF", false, ["deriveKey"]);
+    const manifestKey = await crypto.subtle.deriveKey(
+      {
+        name: "HKDF",
+        hash: "SHA-256",
+        salt: new TextEncoder().encode(bogusId),
+        info: new TextEncoder().encode("send/v2/manifest"),
+      },
+      rootHkdf,
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["encrypt"],
+    );
+    const bogusManifest = {
+      version: 2,
+      id: bogusId,
+      kind: "text",
+      name: "bad.txt",
+      mime: "text/plain",
+      size: 100,
+      chunkCount: 5,
+      chunkBytes: 4_194_304,
+      ttlSeconds: 3600,
+      burnAfterRead: false,
+      hasPassphrase: false,
+    };
+    const nonce = crypto.getRandomValues(new Uint8Array(12));
+    const ct = new Uint8Array(
+      await crypto.subtle.encrypt(
+        {
+          name: "AES-GCM",
+          iv: nonce,
+          additionalData: new TextEncoder().encode(`send/v2/${bogusId}/manifest/0/0`),
+          tagLength: 128,
+        },
+        manifestKey,
+        new TextEncoder().encode(JSON.stringify(bogusManifest)),
+      ),
+    );
+    const envBytes = new Uint8Array(12 + ct.length);
+    envBytes.set(nonce, 0);
+    envBytes.set(ct, 12);
+    const manifestSha256 = encodeBase64Url(
+      new Uint8Array(await crypto.subtle.digest("SHA-256", envBytes)),
+    );
+    const bogusServer = await startFixtureServer((_req, res) => {
+      res.setHeader("Content-Type", "application/json");
+      res.end(
+        JSON.stringify({
+          id: bogusId,
+          version: 2,
+          encryptedManifest: encodeBase64Url(envBytes),
+          manifestSha256,
+          cipherBytes: 100 + 28 * 5,
+          chunkCount: 5,
+          ttlSeconds: 3600,
+          burnAfterRead: false,
+          expiresAt: Date.now() + 60_000,
+        }),
+      );
+    });
+    try {
+      const bogusReadUrl = `${bogusServer.origin}/#r=${hashParts.join(".")}`;
+      const inspectBogus = await runCli(
+        ["inspect", "--url-env", "SEND_URL", "--allow-unverified-local"],
+        { env: { SEND_URL: bogusReadUrl } },
+      );
+      expect(inspectBogus.code).not.toBe(0);
+      expect(inspectBogus.stderr).toMatch(/Manifest metadata mismatch/i);
+    } finally {
+      await new Promise<void>((yes) => bogusServer.server.close(() => yes()));
+    }
   });
 });

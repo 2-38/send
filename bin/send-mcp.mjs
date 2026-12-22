@@ -156,6 +156,14 @@ function toolErr(id, error) {
   });
 }
 
+function parseBoundedInteger(value, fallback, min, max, fieldName) {
+  if (value === undefined || value === null) return fallback;
+  if (typeof value !== "number" || !Number.isInteger(value)) {
+    throw new Error(`${fieldName} must be an integer.`);
+  }
+  return Math.min(max, Math.max(min, value));
+}
+
 async function handleToolCall(id, name, args) {
   try {
     if (name === "verify_deployment") {
@@ -226,7 +234,7 @@ async function handleToolCall(id, name, args) {
       const parsed = parseLink(manageUrl, "m");
       await ensureDeploymentVerified(parsed.origin);
 
-      const waitSeconds = Math.min(30, Math.max(0, Number(args.waitSeconds ?? 0)));
+      const waitSeconds = parseBoundedInteger(args.waitSeconds, 0, 0, 30, "waitSeconds");
       const deadline = Date.now() + waitSeconds * 1000;
       let status;
       for (;;) {
@@ -307,9 +315,12 @@ async function handleToolCall(id, name, args) {
       if (typeof args.readUrl !== "string") throw new Error("readUrl is required.");
       const parsed = parseLink(args.readUrl, "r");
       await ensureDeploymentVerified(parsed.origin);
-      const maxInline = Math.min(
+      const maxInline = parseBoundedInteger(
+        args.maxInlineTextBytes,
+        DEFAULT_MAX_INLINE_TEXT_BYTES,
+        1024,
         HARD_MAX_INLINE_TEXT_BYTES,
-        Math.max(1024, Number(args.maxInlineTextBytes ?? DEFAULT_MAX_INLINE_TEXT_BYTES)),
+        "maxInlineTextBytes",
       );
       // Inspect first without burning so we can validate outputDir requirements cleanly.
       const pre = await inspectTransfer(args.readUrl, { passphrase: args.passphrase });
@@ -373,7 +384,19 @@ rl.on("line", async (line) => {
     sendMessage({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } });
     return;
   }
-  const { id, method, params = {} } = req;
+  if (!req || typeof req !== "object" || Array.isArray(req) || typeof req.method !== "string") {
+    const reqId =
+      req && typeof req === "object" && !Array.isArray(req) && "id" in req ? req.id : null;
+    sendMessage({
+      jsonrpc: "2.0",
+      id: reqId,
+      error: { code: -32600, message: "Invalid Request" },
+    });
+    return;
+  }
+  const { id, method } = req;
+  const params =
+    req.params && typeof req.params === "object" && !Array.isArray(req.params) ? req.params : {};
   if (method === "notifications/initialized") return;
   if (method === "ping") {
     sendMessage({ jsonrpc: "2.0", id, result: {} });
@@ -472,7 +495,11 @@ rl.on("line", async (line) => {
     return;
   }
   if (method === "tools/call") {
-    await handleToolCall(id, params.name, params.arguments ?? {});
+    const toolArgs =
+      params.arguments && typeof params.arguments === "object" && !Array.isArray(params.arguments)
+        ? params.arguments
+        : {};
+    await handleToolCall(id, params.name, toolArgs);
     return;
   }
   if (id !== undefined) {
