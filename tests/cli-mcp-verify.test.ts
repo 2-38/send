@@ -1,6 +1,17 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -1026,5 +1037,344 @@ describe("zero-dependency CLI and local stdio MCP against real Worker D1/R2", ()
     expect(received.passkeySignature.verified).toBe(true);
     expect(received.savedPath.startsWith(`${outDir}/`)).toBe(true);
     expect(readFileSync(received.savedPath)).toEqual(payload);
+    // Decrypted output files must be created with owner-only 0600 permissions
+    expect(statSync(received.savedPath).mode & 0o777).toBe(0o600);
+  });
+
+  it("rejects inconsistent manifest bounds, symlink outputs without burning, and malformed MCP inputs", async () => {
+    const origin = await startBridgedWorker();
+    tempDir = mkdtempSync(join(tmpdir(), "send-hardening-test-"));
+
+    // 1. Upload a burn-after-read text transfer via CLI
+    const secretText = "burn-protected-payload-123";
+    const sendRes = await runCli(
+      ["--origin", origin, "--allow-unverified-local", "--burn", "--ttl", "1h", "--json"],
+      { stdin: secretText },
+    );
+    expect(sendRes.code, sendRes.stderr).toBe(0);
+    const created = JSON.parse(sendRes.stdout) as { readUrl: string; manageUrl: string };
+
+    // 2. Refusing a symlink (including dangling symlink) --out target must NOT burn the transfer
+    const danglingLink = join(tempDir, "dangling-link.txt");
+    symlinkSync(join(tempDir, "never-create-me.txt"), danglingLink);
+    const symlinkGet = await runCli(
+      ["get", "--url-env", "SEND_URL", "--out", danglingLink, "--allow-unverified-local"],
+      { env: { SEND_URL: created.readUrl } },
+    );
+    expect(symlinkGet.code).not.toBe(0);
+    expect(symlinkGet.stderr).toMatch(/シンボリックリンク/);
+
+    // 3. MCP receive_send rejects non-integer maxInlineTextBytes (cannot bypass inline cap with NaN)
+    //    and handles malformed JSON-RPC envelopes/params with -32600 / -32602 without crashing
+    const mcpResponses = await callMcpStdio(
+      [
+        {
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: {
+            name: "receive_send",
+            arguments: { readUrl: created.readUrl, maxInlineTextBytes: "unlimited" },
+          },
+        },
+        {
+          jsonrpc: "2.0",
+          id: 2,
+          method: "tools/call",
+          params: {
+            name: "check_send_status",
+            arguments: { manageUrl: created.manageUrl, waitSeconds: "forever" },
+          },
+        },
+      ],
+      { SEND_ALLOW_UNVERIFIED_LOCAL: "1" },
+    );
+    expect((mcpResponses[0]!.result as { isError?: boolean }).isError).toBe(true);
+    expect(
+      (mcpResponses[0]!.result as { content: Array<{ text: string }> }).content[0]!.text,
+    ).toMatch(/maxInlineTextBytes には整数/);
+    expect((mcpResponses[1]!.result as { isError?: boolean }).isError).toBe(true);
+    expect(
+      (mcpResponses[1]!.result as { content: Array<{ text: string }> }).content[0]!.text,
+    ).toMatch(/waitSeconds には整数/);
+
+    // 4. Malformed JSON-RPC envelopes (`null`, wrong jsonrpc version, invalid id type, non-object params)
+    //    return strict -32600 / -32602 responses without echoing invalid id or crashing
+    const invalidRpc = await new Promise<Array<Record<string, unknown>>>(
+      (resolvePromise, reject) => {
+        const child = spawn(process.execPath, [resolve("bin/send-mcp.mjs")], {
+          stdio: ["pipe", "pipe", "pipe"],
+        });
+        let buf = "";
+        let stderr = "";
+        const out: Array<Record<string, unknown>> = [];
+        child.stdout.on("data", (d) => {
+          buf += d.toString("utf8");
+          const lines = buf.split("\n");
+          buf = lines.pop() ?? "";
+          for (const line of lines) {
+            if (!line.trim()) continue;
+            out.push(JSON.parse(line) as Record<string, unknown>);
+            if (out.length >= 6) child.stdin.end();
+          }
+        });
+        child.stderr.on("data", (d) => {
+          stderr += d.toString("utf8");
+        });
+        child.on("close", (code) => {
+          if (out.length < 6) reject(new Error(`MCP exited (${code}): ${stderr}`));
+          else resolvePromise(out);
+        });
+        child.stdin.write("null\n");
+        child.stdin.write(`${JSON.stringify({ jsonrpc: "1.0", id: 1, method: "ping" })}\n`);
+        child.stdin.write(`${JSON.stringify({ id: { x: 1 }, method: 3 })}\n`);
+        child.stdin.write(
+          `${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: null })}\n`,
+        );
+        child.stdin.write(
+          `${JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: [] })}\n`,
+        );
+        child.stdin.write(
+          `${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`,
+        );
+        child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 9, method: "ping" })}\n`);
+      },
+    );
+    expect(invalidRpc[0]!.id).toBeNull();
+    expect((invalidRpc[0]!.error as { code: number }).code).toBe(-32600);
+    expect(invalidRpc[1]!.id).toBe(1);
+    expect((invalidRpc[1]!.error as { code: number }).code).toBe(-32600);
+    expect(invalidRpc[2]!.id).toBeNull();
+    expect((invalidRpc[2]!.error as { code: number }).code).toBe(-32600);
+    expect(invalidRpc[3]!.id).toBe(2);
+    expect((invalidRpc[3]!.error as { code: number }).code).toBe(-32602);
+    expect(invalidRpc[4]!.id).toBe(3);
+    expect((invalidRpc[4]!.error as { code: number }).code).toBe(-32602);
+    expect(invalidRpc[5]!.id).toBe(9);
+
+    // 5. Original burn-after-read transfer is still intact and saves with 0600 inside outputDir,
+    //    skipping a pre-existing dangling symlink sharing the target filename via atomic wx creation
+    const recvDir = join(tempDir, "recv");
+    mkdirSync(recvDir, { recursive: true });
+    const outsideTarget = join(tempDir, "outside-victim.txt");
+    symlinkSync(outsideTarget, join(recvDir, "文章.txt"));
+    const goodGet = await runCli(
+      ["get", "--url-env", "SEND_URL", "--out", recvDir, "--allow-unverified-local", "--json"],
+      { env: { SEND_URL: created.readUrl } },
+    );
+    expect(goodGet.code, goodGet.stderr).toBe(0);
+    const savedInfo = JSON.parse(goodGet.stdout) as { savedPath: string; safeName: string };
+    expect(savedInfo.savedPath).toBe(join(recvDir, "文章-1.txt"));
+    expect(readFileSync(savedInfo.savedPath, "utf8")).toBe(secretText);
+    expect(statSync(savedInfo.savedPath).mode & 0o777).toBe(0o600);
+    expect(existsSync(outsideTarget)).toBe(false);
+
+    // 6. Crafted manifest with inconsistent size/chunkCount is rejected in inspectTransfer before any chunk download
+    const bogusTransfer = await runCli(["--origin", origin, "--allow-unverified-local", "--json"], {
+      stdin: "placeholder",
+    });
+    expect(bogusTransfer.code).toBe(0);
+    const { readUrl: validUrl } = JSON.parse(bogusTransfer.stdout) as { readUrl: string };
+    const hashParts = validUrl.split("#r=")[1]!.split(".");
+    const bogusId = hashParts[0]!;
+    const bogusKey = hashParts[2]!;
+    const keyBytes = Buffer.from(bogusKey, "base64url");
+    const rootHkdf = await crypto.subtle.importKey("raw", keyBytes, "HKDF", false, ["deriveKey"]);
+    const manifestKey = await crypto.subtle.deriveKey(
+      {
+        name: "HKDF",
+        hash: "SHA-256",
+        salt: new TextEncoder().encode(bogusId),
+        info: new TextEncoder().encode("send/v2/manifest"),
+      },
+      rootHkdf,
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["encrypt"],
+    );
+    const bogusManifest = {
+      version: 2,
+      id: bogusId,
+      kind: "text",
+      name: "bad.txt",
+      mime: "text/plain",
+      size: 100,
+      chunkCount: 5,
+      chunkBytes: 4_194_304,
+      ttlSeconds: 3600,
+      burnAfterRead: false,
+      hasPassphrase: false,
+    };
+    const nonce = crypto.getRandomValues(new Uint8Array(12));
+    const ct = new Uint8Array(
+      await crypto.subtle.encrypt(
+        {
+          name: "AES-GCM",
+          iv: nonce,
+          additionalData: new TextEncoder().encode(`send/v2/${bogusId}/manifest/0/0`),
+          tagLength: 128,
+        },
+        manifestKey,
+        new TextEncoder().encode(JSON.stringify(bogusManifest)),
+      ),
+    );
+    const envBytes = new Uint8Array(12 + ct.length);
+    envBytes.set(nonce, 0);
+    envBytes.set(ct, 12);
+    const manifestSha256 = encodeBase64Url(
+      new Uint8Array(await crypto.subtle.digest("SHA-256", envBytes)),
+    );
+    const bogusServer = await startFixtureServer((_req, res) => {
+      res.setHeader("Content-Type", "application/json");
+      res.end(
+        JSON.stringify({
+          id: bogusId,
+          version: 2,
+          encryptedManifest: encodeBase64Url(envBytes),
+          manifestSha256,
+          cipherBytes: 100 + 28 * 5,
+          chunkCount: 5,
+          ttlSeconds: 3600,
+          burnAfterRead: false,
+          expiresAt: Date.now() + 60_000,
+        }),
+      );
+    });
+    try {
+      const bogusReadUrl = `${bogusServer.origin}/#r=${hashParts.join(".")}`;
+      const inspectBogus = await runCli(
+        ["inspect", "--url-env", "SEND_URL", "--allow-unverified-local"],
+        { env: { SEND_URL: bogusReadUrl } },
+      );
+      expect(inspectBogus.code).not.toBe(0);
+      expect(inspectBogus.stderr).toMatch(/マニフェストのメタデータが一致しません/);
+    } finally {
+      await new Promise<void>((yes) => bogusServer.server.close(() => yes()));
+    }
+
+    // 7. Overlong UTF-8 filename (> 255 bytes on POSIX) fails BEFORE claiming a burn-after-read transfer,
+    //    and explicit --out onto an existing 0644 file tightens permissions to 0600 before writing
+    const longName = `${"あ".repeat(100)}.txt`;
+    const longSend = await runCli(
+      [
+        "--origin",
+        origin,
+        "--allow-unverified-local",
+        "--burn",
+        "--ttl",
+        "1h",
+        "--name",
+        longName,
+        "--json",
+      ],
+      { stdin: "must-not-burn-on-enametoolong" },
+    );
+    expect(longSend.code, longSend.stderr).toBe(0);
+    const longCreated = JSON.parse(longSend.stdout) as { readUrl: string };
+    const longDir = join(tempDir, "long-dir");
+    mkdirSync(longDir, { recursive: true });
+    const longDirGet = await runCli(
+      ["get", "--url-env", "SEND_URL", "--out", longDir, "--allow-unverified-local"],
+      { env: { SEND_URL: longCreated.readUrl } },
+    );
+    expect(longDirGet.code).not.toBe(0);
+    expect(longDirGet.stderr).toMatch(/ファイル名が長すぎる/);
+
+    const existingOut = join(tempDir, "existing-0644.txt");
+    writeFileSync(existingOut, "old-content");
+    chmodSync(existingOut, 0o644);
+    const recoverGet = await runCli(
+      ["get", "--url-env", "SEND_URL", "--out", existingOut, "--allow-unverified-local"],
+      { env: { SEND_URL: longCreated.readUrl } },
+    );
+    expect(recoverGet.code, recoverGet.stderr).toBe(0);
+    expect(readFileSync(existingOut, "utf8")).toBe("must-not-burn-on-enametoolong");
+    expect(statSync(existingOut).mode & 0o777).toBe(0o600);
+
+    // 8. Directory receive handles > 1,000 existing colliding filenames without losing a burn-after-read transfer
+    const busyDir = join(tempDir, "busy-dir");
+    mkdirSync(busyDir, { recursive: true });
+    writeFileSync(join(busyDir, "文章.txt"), "");
+    for (let i = 1; i <= 1000; i++) {
+      writeFileSync(join(busyDir, `文章-${i}.txt`), "");
+    }
+    const busySend = await runCli(
+      ["--origin", origin, "--allow-unverified-local", "--burn", "--ttl", "1h", "--json"],
+      { stdin: "slot-1001-payload" },
+    );
+    expect(busySend.code, busySend.stderr).toBe(0);
+    const busyCreated = JSON.parse(busySend.stdout) as { readUrl: string };
+    const busyGet = await runCli(
+      ["get", "--url-env", "SEND_URL", "--out", busyDir, "--allow-unverified-local", "--json"],
+      { env: { SEND_URL: busyCreated.readUrl } },
+    );
+    expect(busyGet.code, busyGet.stderr).toBe(0);
+    const busySaved = JSON.parse(busyGet.stdout) as { savedPath: string; safeName: string };
+    expect(busySaved.safeName).toBe("文章-1001.txt");
+    expect(readFileSync(busySaved.savedPath, "utf8")).toBe("slot-1001-payload");
+    expect(statSync(busySaved.savedPath).mode & 0o777).toBe(0o600);
+
+    // 9. Symlinked outputDir is pinned to its pre-validated realpath even if retargeted mid-download
+    const dirA = join(tempDir, "dir-a");
+    const dirB = join(tempDir, "dir-b");
+    const linkDir = join(tempDir, "dir-link");
+    mkdirSync(dirA, { recursive: true });
+    mkdirSync(dirB, { recursive: true });
+    symlinkSync(dirA, linkDir);
+    const pinSend = await runCli(["--origin", origin, "--allow-unverified-local", "--json"], {
+      stdin: "pinned-dir-payload",
+    });
+    expect(pinSend.code, pinSend.stderr).toBe(0);
+    const pinCreated = JSON.parse(pinSend.stdout) as { readUrl: string };
+    let retargeted = false;
+    const swapProxy = await startFixtureServer(async (req, res) => {
+      if (!retargeted && req.url?.includes("/chunks/0")) {
+        retargeted = true;
+        unlinkSync(linkDir);
+        symlinkSync(dirB, linkDir);
+      }
+      const upstream = await fetch(`${origin}${req.url ?? "/"}`, {
+        method: req.method,
+        headers: {
+          ...(req.headers.authorization ? { Authorization: req.headers.authorization } : {}),
+          ...(req.headers["content-type"] ? { "Content-Type": req.headers["content-type"] } : {}),
+          Origin: origin,
+        },
+        body: req.method === "GET" || req.method === "HEAD" ? undefined : "{}",
+      });
+      res.statusCode = upstream.status;
+      upstream.headers.forEach((value, key) => {
+        res.setHeader(key, value);
+      });
+      res.end(Buffer.from(await upstream.arrayBuffer()));
+    });
+    try {
+      const proxiedUrl = pinCreated.readUrl.replace(origin, swapProxy.origin);
+      const pinResponses = await callMcpStdio(
+        [
+          {
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: {
+              name: "receive_send",
+              arguments: { readUrl: proxiedUrl, outputDir: linkDir },
+            },
+          },
+        ],
+        { SEND_ALLOW_UNVERIFIED_LOCAL: "1" },
+      );
+      const pinPayload = pinResponses[0]?.result as
+        | { content?: Array<{ text?: string }> }
+        | undefined;
+      const pinResult = JSON.parse(pinPayload?.content?.[0]?.text ?? "{}") as {
+        savedPath: string;
+      };
+      expect(retargeted).toBe(true);
+      expect(pinResult.savedPath).toBe(join(dirA, "文章.txt"));
+      expect(existsSync(join(dirB, "文章.txt"))).toBe(false);
+    } finally {
+      await new Promise<void>((yes) => swapProxy.server.close(() => yes()));
+    }
   });
 });

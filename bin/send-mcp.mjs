@@ -156,6 +156,22 @@ function toolErr(id, error) {
   });
 }
 
+function parseBoundedInteger(value, fallback, min, max, fieldName) {
+  if (value === undefined || value === null) return fallback;
+  if (typeof value !== "number" || !Number.isInteger(value)) {
+    throw new Error(`${fieldName} には整数を指定してください。`);
+  }
+  return Math.min(max, Math.max(min, value));
+}
+
+function isPlainObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isValidJsonRpcId(value) {
+  return value === null || typeof value === "string" || typeof value === "number";
+}
+
 async function handleToolCall(id, name, args) {
   try {
     if (name === "verify_deployment") {
@@ -226,7 +242,7 @@ async function handleToolCall(id, name, args) {
       const parsed = parseLink(manageUrl, "m");
       await ensureDeploymentVerified(parsed.origin);
 
-      const waitSeconds = Math.min(30, Math.max(0, Number(args.waitSeconds ?? 0)));
+      const waitSeconds = parseBoundedInteger(args.waitSeconds, 0, 0, 30, "waitSeconds");
       const deadline = Date.now() + waitSeconds * 1000;
       let status;
       for (;;) {
@@ -307,9 +323,12 @@ async function handleToolCall(id, name, args) {
       if (typeof args.readUrl !== "string") throw new Error("readUrl is required.");
       const parsed = parseLink(args.readUrl, "r");
       await ensureDeploymentVerified(parsed.origin);
-      const maxInline = Math.min(
+      const maxInline = parseBoundedInteger(
+        args.maxInlineTextBytes,
+        DEFAULT_MAX_INLINE_TEXT_BYTES,
+        1024,
         HARD_MAX_INLINE_TEXT_BYTES,
-        Math.max(1024, Number(args.maxInlineTextBytes ?? DEFAULT_MAX_INLINE_TEXT_BYTES)),
+        "maxInlineTextBytes",
       );
       // Inspect first without burning so we can validate outputDir requirements cleanly.
       const pre = await inspectTransfer(args.readUrl, { passphrase: args.passphrase });
@@ -373,7 +392,42 @@ rl.on("line", async (line) => {
     sendMessage({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } });
     return;
   }
-  const { id, method, params = {} } = req;
+  if (!isPlainObject(req)) {
+    sendMessage({
+      jsonrpc: "2.0",
+      id: null,
+      error: { code: -32600, message: "Invalid Request" },
+    });
+    return;
+  }
+  const hasId = Object.hasOwn(req, "id");
+  const validId = !hasId || isValidJsonRpcId(req.id);
+  const safeErrorId = hasId && validId ? req.id : null;
+  if (
+    req.jsonrpc !== "2.0" ||
+    !validId ||
+    typeof req.method !== "string" ||
+    req.method.length === 0
+  ) {
+    sendMessage({
+      jsonrpc: "2.0",
+      id: safeErrorId,
+      error: { code: -32600, message: "Invalid Request" },
+    });
+    return;
+  }
+  const { id, method } = req;
+  if (req.params !== undefined && !isPlainObject(req.params)) {
+    if (id !== undefined) {
+      sendMessage({
+        jsonrpc: "2.0",
+        id,
+        error: { code: -32602, message: "params にはオブジェクトを指定してください。" },
+      });
+    }
+    return;
+  }
+  const params = req.params ?? {};
   if (method === "notifications/initialized") return;
   if (method === "ping") {
     sendMessage({ jsonrpc: "2.0", id, result: {} });
@@ -472,6 +526,26 @@ rl.on("line", async (line) => {
     return;
   }
   if (method === "tools/call") {
+    if (typeof params.name !== "string" || !params.name) {
+      if (id !== undefined) {
+        sendMessage({
+          jsonrpc: "2.0",
+          id,
+          error: { code: -32602, message: "params.name には文字列を指定してください。" },
+        });
+      }
+      return;
+    }
+    if (params.arguments !== undefined && !isPlainObject(params.arguments)) {
+      if (id !== undefined) {
+        sendMessage({
+          jsonrpc: "2.0",
+          id,
+          error: { code: -32602, message: "params.arguments にはオブジェクトを指定してください。" },
+        });
+      }
+      return;
+    }
     await handleToolCall(id, params.name, params.arguments ?? {});
     return;
   }
