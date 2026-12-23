@@ -1378,3 +1378,80 @@ describe("zero-dependency CLI and local stdio MCP against real Worker D1/R2", ()
     }
   });
 });
+
+describe("CLI flag validation fails closed before any network access or burn", () => {
+  const LOCAL = "http://127.0.0.1:1";
+  const READ_URL = "https://send.2-38.com/r/AAAAAAAAAAAAAAAAAAAAAAAA#k";
+
+  // Previously a value flag without its value silently became `true`, so
+  // `--passphrase` dropped the passphrase, `--file` fell back to stdin and
+  // `--out` streamed (and burned) the plaintext to stdout.
+  it.each([
+    "--passphrase",
+    "--passphrase-env",
+    "--passphrase-file",
+    "--passphrase-iterations",
+    "--file",
+    "--name",
+    "--ttl",
+    "--origin",
+  ])("rejects bare %s on put with a Japanese error and exit code 1", async (flag) => {
+    const res = await runCli([flag], { stdin: "secret" });
+    expect(res.code).toBe(1);
+    expect(res.stderr).toContain(`${flag} には値を指定してください`);
+    expect(res.stdout).toBe("");
+  });
+
+  it("rejects bare --out on get without contacting the server or consuming the transfer", async () => {
+    const res = await runCli(["get", READ_URL, "--out"]);
+    expect(res.code).toBe(1);
+    expect(res.stderr).toContain("--out には値を指定してください");
+    expect(res.stdout).toBe("");
+  });
+
+  it("treats a following flag as a missing value instead of swallowing or ignoring it", async () => {
+    const res = await runCli(["get", READ_URL, "--out", "--json"]);
+    expect(res.code).toBe(1);
+    expect(res.stderr).toContain("--out には値を指定してください");
+  });
+
+  it("supports --flag=value syntax instead of silently ignoring it", async () => {
+    const res = await runCli(["--ttl=3h", "--origin", LOCAL, "--allow-unverified-local"], {
+      stdin: "secret",
+    });
+    expect(res.code).toBe(1);
+    expect(res.stderr).toContain("Invalid --ttl");
+  });
+
+  it("accepts a valid inline value and reaches the upload stage", async () => {
+    const res = await runCli(["--ttl=1h", "--origin", LOCAL, "--allow-unverified-local"], {
+      stdin: "secret",
+    });
+    expect(res.code).toBe(1);
+    expect(res.stderr).not.toContain("Invalid --ttl");
+    expect(res.stderr).not.toContain("には値を指定してください");
+    expect(res.stderr).toContain("fetch failed");
+  });
+
+  it("passes inline values to the flag handler (env var name from --passphrase-env=NAME)", async () => {
+    const res = await runCli(
+      [
+        "--passphrase-env=SEND_TEST_UNSET_PASSPHRASE",
+        "--origin",
+        LOCAL,
+        "--allow-unverified-local",
+      ],
+      { stdin: "secret", env: { SEND_TEST_UNSET_PASSPHRASE: "" } },
+    );
+    expect(res.code).toBe(1);
+    expect(res.stderr).not.toContain("には値を指定してください");
+  });
+
+  it("rejects values attached to boolean flags", async () => {
+    const res = await runCli(["--burn=false", "--origin", LOCAL, "--allow-unverified-local"], {
+      stdin: "secret",
+    });
+    expect(res.code).toBe(1);
+    expect(res.stderr).toContain("--burn は値を取りません");
+  });
+});

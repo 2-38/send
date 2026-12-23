@@ -33,9 +33,41 @@ function readAllStdin() {
   });
 }
 
+const BOOLEAN_FLAGS = new Set([
+  "burn",
+  "approve",
+  "wait",
+  "no-wait",
+  "json",
+  "url-stdin",
+  "passphrase-stdin",
+  "allow-unverified-local",
+  "help",
+]);
+
+// Flags that need a value. A missing value must fail closed: silently treating
+// `--passphrase` as "no passphrase" or `--out` as "stdout" would weaken a
+// transfer or burn a one-time link into the terminal.
+const VALUE_FLAGS = new Set([
+  "origin",
+  "file",
+  "name",
+  "ttl",
+  "passphrase",
+  "passphrase-env",
+  "passphrase-file",
+  "passphrase-iterations",
+  "url-file",
+  "url-env",
+  "out",
+  "trust-manifest",
+  "github-api-base",
+]);
+
 function parseFlags(argv) {
   const flags = {};
   const positional = [];
+  let error = null;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--") {
@@ -43,27 +75,33 @@ function parseFlags(argv) {
       break;
     }
     if (arg.startsWith("--")) {
-      const key = arg.slice(2);
+      const eq = arg.indexOf("=");
+      const name = eq === -1 ? arg.slice(2) : arg.slice(2, eq);
+      const inline = eq === -1 ? undefined : arg.slice(eq + 1);
       const next = argv[i + 1];
-      if (
-        [
-          "burn",
-          "approve",
-          "wait",
-          "no-wait",
-          "json",
-          "url-stdin",
-          "passphrase-stdin",
-          "allow-unverified-local",
-          "help",
-        ].includes(key)
-      ) {
-        flags[key] = true;
-      } else if (next !== undefined && !next.startsWith("--")) {
-        flags[key] = next;
-        i++;
+      if (BOOLEAN_FLAGS.has(name)) {
+        if (inline !== undefined) error ??= `--${name} は値を取りません。`;
+        flags[name] = true;
+      } else if (VALUE_FLAGS.has(name)) {
+        let value = inline;
+        if (value === undefined && next !== undefined && !next.startsWith("--")) {
+          value = next;
+          i++;
+        }
+        if (value === undefined || value === "") {
+          error ??= `--${name} には値を指定してください。`;
+        } else {
+          flags[name] = value;
+        }
       } else {
-        flags[key] = true;
+        // Unknown flags keep their legacy lenient handling.
+        const key = arg.slice(2);
+        if (next !== undefined && !next.startsWith("--")) {
+          flags[key] = next;
+          i++;
+        } else {
+          flags[key] = true;
+        }
       }
     } else if (arg === "-h") {
       flags.help = true;
@@ -71,6 +109,7 @@ function parseFlags(argv) {
       positional.push(arg);
     }
   }
+  if (error && !flags.help) throw new Error(error);
   return { flags, positional };
 }
 
