@@ -1423,6 +1423,30 @@ describe("CLI flag validation fails closed before any network access or burn", (
     expect(res.stderr).toContain("Invalid --ttl");
   });
 
+  it("accepts a valid inline value and reaches the upload stage", async () => {
+    const res = await runCli(["--ttl=1h", "--origin", LOCAL, "--allow-unverified-local"], {
+      stdin: "secret",
+    });
+    expect(res.code).toBe(1);
+    expect(res.stderr).not.toContain("Invalid --ttl");
+    expect(res.stderr).not.toContain("には値を指定してください");
+    expect(res.stderr).toContain("fetch failed");
+  });
+
+  it("passes inline values to the flag handler (env var name from --passphrase-env=NAME)", async () => {
+    const res = await runCli(
+      [
+        "--passphrase-env=SEND_TEST_UNSET_PASSPHRASE",
+        "--origin",
+        LOCAL,
+        "--allow-unverified-local",
+      ],
+      { stdin: "secret", env: { SEND_TEST_UNSET_PASSPHRASE: "" } },
+    );
+    expect(res.code).toBe(1);
+    expect(res.stderr).not.toContain("には値を指定してください");
+  });
+
   it("rejects values attached to boolean flags", async () => {
     const res = await runCli(["--burn=false", "--origin", LOCAL, "--allow-unverified-local"], {
       stdin: "secret",
