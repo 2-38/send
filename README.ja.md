@@ -97,6 +97,10 @@ npm audit --audit-level=moderate
 - [AI エージェント向け Skill](skills/send/SKILL.md)
 - [リポジトリルール](AGENTS.md)
 
+## ライセンス
+
+send は [MIT ライセンス](LICENSE) で公開しています。一部のアイコンは Lucide と Feather のものです。詳しくは [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) をご覧ください。
+
 ## Feedback / 要望・不具合報告
 
 不具合報告や機能要望は、人間・AI エージェントのどちらからでも統一窓口へ送れます（個人情報や API キーなどの秘密情報は含めないでください）。
