@@ -88,6 +88,10 @@ npm audit --audit-level=moderate
 - [Operations & Agent Setup (Japanese)](docs/agent-setup.md)
 - [AI Agent Skill (`SKILL.md`)](skills/send/SKILL.md)
 
+## License
+
+send is available under the [MIT License](LICENSE). Some icons come from Lucide and Feather; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
 ## Feedback & Feature Requests
 
 Both humans and AI agents can submit bug reports or feature requests through the unified intake (please do not include personal data, secrets, or credentials):
